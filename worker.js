@@ -1,3 +1,5 @@
+import { DurableObject } from 'cloudflare:workers';
+
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const CACHE_TTL_SECONDS = 60 * 60 * 24 * 7;
 const MAX_BODY_BYTES = 32 * 1024;
@@ -58,54 +60,73 @@ function quotaDate() {
   return `${values.year}-${values.month}-${values.day}`;
 }
 
-function counterRequest(scope, key, date) {
-  return new Request(`https://thelab.internal/counter/${scope}/${date}/${key}`);
+const DEFAULT_DAILY_LIMIT = 20;
+
+function dailyLimits(env) {
+  const parse = (value) => {
+    const number = Math.floor(Number(value));
+    return Number.isFinite(number) && number >= 0 ? number : DEFAULT_DAILY_LIMIT;
+  };
+  const globalLimit = parse(env.DAILY_LIMIT_GLOBAL);
+  const perIpLimit = Math.min(parse(env.DAILY_LIMIT_PER_IP), globalLimit);
+  return { globalLimit, perIpLimit };
 }
 
-async function readCounter(cache, request) {
-  const response = await cache.match(request);
-  if (!response) return 0;
-  try {
-    return Number((await response.json()).count || 0);
-  } catch {
-    return 0;
+// Single global Durable Object instance: requests are processed one at a time, so the
+// daily counter is a hard, atomic cap across every Cloudflare location.
+export class UsageQuota extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec('CREATE TABLE IF NOT EXISTS usage (day TEXT NOT NULL, scope TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (day, scope))');
+  }
+
+  count(day, scope) {
+    const row = this.sql.exec('SELECT count FROM usage WHERE day = ? AND scope = ?', day, scope).toArray()[0];
+    return row ? Number(row.count) : 0;
+  }
+
+  reserve(day, ipKey, perIpLimit, globalLimit) {
+    this.sql.exec('DELETE FROM usage WHERE day <> ?', day);
+    const globalCount = this.count(day, 'global');
+    const ipScope = `ip:${ipKey}`;
+    const ipCount = this.count(day, ipScope);
+    if (ipCount >= perIpLimit) return { allowed: false, scope: 'ip', limit: perIpLimit, used: ipCount };
+    if (globalCount >= globalLimit) return { allowed: false, scope: 'global', limit: globalLimit, used: globalCount };
+    const upsert = 'INSERT INTO usage (day, scope, count) VALUES (?, ?, 1) ON CONFLICT (day, scope) DO UPDATE SET count = count + 1';
+    this.sql.exec(upsert, day, 'global');
+    this.sql.exec(upsert, day, ipScope);
+    return {
+      allowed: true,
+      remainingToday: Math.max(0, Math.min(perIpLimit - ipCount - 1, globalLimit - globalCount - 1))
+    };
   }
 }
 
-async function writeCounter(cache, request, count) {
-  const expires = new Date(Date.now() + 36 * 60 * 60 * 1000);
-  await cache.put(request, new Response(JSON.stringify({ count }), {
-    headers: {
-      'Content-Type': 'application/json',
-      'Cache-Control': 'public, max-age=129600',
-      'Expires': expires.toUTCString()
-    }
-  }));
+function quotaError(usage) {
+  return json({
+    error: 'quota',
+    scope: usage.scope,
+    limit: usage.limit,
+    message: usage.message
+  }, usage.status);
 }
 
 async function reserveUsage(context, fingerprint) {
-  const env = context.env;
-  const perIpLimit = Math.max(1, Number(env.DAILY_LIMIT_PER_IP || 12));
-  const globalLimit = Math.max(perIpLimit, Number(env.DAILY_LIMIT_GLOBAL || 100));
+  const { perIpLimit, globalLimit } = dailyLimits(context.env);
   const date = quotaDate();
-  const cache = caches.default;
-  const ipKey = await sha256(fingerprint);
-  const ipRequest = counterRequest('ip', ipKey, date);
-  const globalRequest = counterRequest('global', 'all', date);
-  const [ipCount, globalCount] = await Promise.all([readCounter(cache, ipRequest), readCounter(cache, globalRequest)]);
-
-  if (ipCount >= perIpLimit) {
-    return { allowed: false, status: 429, message: `Daily personal proxy limit reached (${perIpLimit}). The offline lab engine remains available.` };
+  if (!context.env.USAGE_QUOTA) {
+    return { allowed: false, status: 503, scope: 'unavailable', limit: globalLimit, message: 'The daily Gemini quota counter is not configured, so AI calls are disabled. Manual inventory entry and the offline lab engine still work.' };
   }
-  if (globalCount >= globalLimit) {
-    return { allowed: false, status: 429, message: `Daily shared proxy limit reached (${globalLimit}). The offline lab engine remains available.` };
+  try {
+    const stub = context.env.USAGE_QUOTA.get(context.env.USAGE_QUOTA.idFromName('global'));
+    const result = await stub.reserve(date, await sha256(fingerprint), perIpLimit, globalLimit);
+    if (result.allowed) return result;
+    const label = result.scope === 'ip' ? 'personal' : 'shared';
+    return { ...result, status: 429, message: `Daily ${label} Gemini limit reached (${result.limit}/day). It resets at midnight Pacific. Manual inventory entry and the offline lab engine still work.` };
+  } catch {
+    return { allowed: false, status: 503, scope: 'unavailable', limit: globalLimit, message: 'The daily Gemini quota counter is unavailable, so AI calls are paused. Manual inventory entry and the offline lab engine still work.' };
   }
-
-  await Promise.all([
-    writeCounter(cache, ipRequest, ipCount + 1),
-    writeCounter(cache, globalRequest, globalCount + 1)
-  ]);
-  return { allowed: true, remainingToday: Math.max(0, perIpLimit - ipCount - 1) };
 }
 
 function extractJson(text) {
@@ -353,7 +374,7 @@ export async function onAnalyzeBottlePost(context) {
 
   const fingerprint = context.request.headers.get('cf-connecting-ip') || 'unknown';
   const usage = await reserveUsage(context, fingerprint);
-  if (!usage.allowed) return json({ error: 'quota', message: usage.message.replace('offline lab engine', 'manual inventory entry') }, usage.status);
+  if (!usage.allowed) return quotaError(usage);
 
   try {
     const { analysis, model } = await callGeminiVision({ ...payload, image, mimeType }, context.env);
@@ -367,7 +388,7 @@ export async function onAnalyzeBottlePost(context) {
     return json({ ok: true, cached: false, model, remainingToday: usage.remainingToday, analysis });
   } catch (error) {
     const status = error.status || 502;
-    return json({ error: status === 429 ? 'quota' : 'gemini_error', message: error.message }, status);
+    return json(status === 429 ? { error: 'quota', scope: 'gemini', message: error.message } : { error: 'gemini_error', message: error.message }, status);
   }
 }
 
@@ -404,7 +425,7 @@ export async function onRequestPost(context) {
 
   const fingerprint = context.request.headers.get('cf-connecting-ip') || 'unknown';
   const usage = await reserveUsage(context, fingerprint);
-  if (!usage.allowed) return json({ error: 'quota', message: usage.message }, usage.status);
+  if (!usage.allowed) return quotaError(usage);
 
   try {
     const { recommendation, model } = await callGemini(payload, context.env);
@@ -418,7 +439,7 @@ export async function onRequestPost(context) {
     return json({ ok: true, cached: false, model, remainingToday: usage.remainingToday, recommendation });
   } catch (error) {
     const status = error.status || 502;
-    return json({ error: status === 429 ? 'quota' : 'gemini_error', message: error.message }, status);
+    return json(status === 429 ? { error: 'quota', scope: 'gemini', message: error.message } : { error: 'gemini_error', message: error.message }, status);
   }
 }
 
