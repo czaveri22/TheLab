@@ -51,7 +51,9 @@ function loadState() {
 }
 
 function mergeState(base, incoming) {
+  const unsafeKeys = new Set(['__proto__', 'prototype', 'constructor']);
   for (const [key, value] of Object.entries(incoming || {})) {
+    if (unsafeKeys.has(key)) continue;
     if (value && typeof value === 'object' && !Array.isArray(value) && base[key] && typeof base[key] === 'object' && !Array.isArray(base[key])) {
       base[key] = mergeState(base[key], value);
     } else {
