@@ -23,7 +23,7 @@ const defaultState = {
   meta: {
     createdAt: new Date().toISOString(),
     lastExport: null,
-    aiUsage: { date: todayKey(), count: 0 },
+    aiUsage: { date: quotaDayKey(), count: 0 },
     aiCache: {}
   }
 };
@@ -34,6 +34,10 @@ let editingIngredientId = null;
 let pendingPhoto = null;
 let batchItems = [];
 let batchRunning = false;
+// Bumped when the queue halts or the list is discarded, so photos from an in-progress
+// selection are never queued after the stop.
+let batchHaltEpoch = 0;
+let batchDiscardEpoch = 0;
 const batchPayloads = new Map();
 
 function deepClone(value) {
@@ -46,6 +50,13 @@ const $$ = (selector) => [...document.querySelectorAll(selector)];
 function todayKey() {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+// The Worker's quota resets at midnight Pacific, so the client's AI counter does too.
+function quotaDayKey() {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
 }
 
 function loadState() {
@@ -171,7 +182,7 @@ function trySaveState() {
 
 function aiQuotaReason() {
   resetUsageIfNeeded();
-  if (state.meta.aiUsage.quotaHit) return 'The daily Gemini limit was already reached today; AI calls are paused until tomorrow.';
+  if (state.meta.aiUsage.quotaHit) return 'The daily Gemini limit was already reached today; AI calls are paused until midnight Pacific.';
   if (state.meta.aiUsage.count >= CLIENT_DAILY_AI_LIMIT) return `Local daily AI limit reached (${CLIENT_DAILY_AI_LIMIT}).`;
   return '';
 }
@@ -335,7 +346,10 @@ function markBatchManual(item, message) {
 async function enqueueBatchFiles(fileList) {
   const files = [...(fileList || [])];
   if (!files.length) return;
+  const haltEpoch = batchHaltEpoch;
+  const discardEpoch = batchDiscardEpoch;
   for (const file of files) {
+    if (batchDiscardEpoch !== discardEpoch) break;
     if (batchItems.length >= BATCH_MAX_ITEMS) {
       $('#batchStatus').textContent = `The review list holds up to ${BATCH_MAX_ITEMS} bottles. Confirm or discard some before scanning more.`;
       break;
@@ -347,9 +361,10 @@ async function enqueueBatchFiles(fileList) {
       const photo = await prepareBottlePhoto(file);
       if (!batchItems.includes(item)) continue;
       item.thumbnail = photo.thumbnailDataUrl;
-      const blocked = aiQuotaReason();
-      if (blocked) {
-        markBatchManual(item, `${blocked} Enter the details manually.`);
+      if (batchHaltEpoch !== haltEpoch) {
+        markBatchManual(item, 'Not analyzed: the scan queue stopped. Enter the details manually.');
+      } else if (aiQuotaReason()) {
+        markBatchManual(item, `${aiQuotaReason()} Enter the details manually.`);
       } else {
         batchPayloads.set(item.id, { base64: photo.base64, mimeType: photo.mimeType });
         item.status = 'queued';
@@ -364,6 +379,7 @@ async function enqueueBatchFiles(fileList) {
 }
 
 function haltBatch(reason) {
+  batchHaltEpoch += 1;
   const remaining = batchItems.filter((item) => BATCH_BUSY.has(item.status));
   remaining.forEach((item) => {
     markBatchManual(item, 'Not analyzed: the scan queue stopped. Enter the details manually.');
@@ -580,6 +596,7 @@ function renderBatchSummary() {
 function discardAllBatchItems() {
   if (!batchItems.length) return;
   if (!window.confirm(`Discard ${batchItems.length} unconfirmed bottle${batchItems.length === 1 ? '' : 's'}? Nothing will be added to inventory.`)) return;
+  batchDiscardEpoch += 1;
   batchItems = [];
   batchPayloads.clear();
   persistBatch();
@@ -1224,7 +1241,7 @@ function buildAiPayload(brief) {
 }
 
 function resetUsageIfNeeded() {
-  if (state.meta.aiUsage.date !== todayKey()) state.meta.aiUsage = { date: todayKey(), count: 0 };
+  if (state.meta.aiUsage.date !== quotaDayKey()) state.meta.aiUsage = { date: quotaDayKey(), count: 0 };
 }
 
 async function generateWithAi() {
