@@ -999,24 +999,34 @@ function wireEvents() {
     };
     const keepPhoto = $('#saveBottlePhoto').checked;
     const photo = pendingPhoto && keepPhoto ? pendingPhoto.thumbnailDataUrl : '';
-    const existing = state.ingredients.find((entry) => entry.id === editingIngredientId);
+    const existingIndex = state.ingredients.findIndex((entry) => entry.id === editingIngredientId);
+    const existing = existingIndex >= 0 ? state.ingredients[existingIndex] : null;
+    const previousExisting = existing ? deepClone(existing) : null;
+    let addedIngredient = null;
     if (existing) {
       Object.assign(existing, values, { updatedAt: new Date().toISOString() });
       if (photo) existing.photo = photo;
       else if (!keepPhoto) delete existing.photo;
     } else {
-      state.ingredients.push({
+      addedIngredient = {
         id: uid(),
         ...values,
         ...(photo ? { photo } : {}),
         createdAt: new Date().toISOString()
-      });
+      };
+      state.ingredients.push(addedIngredient);
+    }
+    try {
+      saveState();
+    } catch {
+      if (existing) state.ingredients.splice(existingIndex, 1, previousExisting);
+      else state.ingredients = state.ingredients.filter((entry) => entry.id !== addedIngredient.id);
+      return;
     }
     editingIngredientId = null;
     $('#ingredientSubmit').textContent = 'Add ingredient';
     event.target.reset();
     clearPendingPhoto();
-    saveState();
     renderAll();
   });
 
