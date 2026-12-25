@@ -997,10 +997,13 @@ function wireEvents() {
       amount: $('#ingredientAmount').value.trim(),
       notes: $('#ingredientNotes').value.trim()
     };
-    const photo = pendingPhoto && $('#saveBottlePhoto').checked ? pendingPhoto.thumbnailDataUrl : '';
+    const keepPhoto = $('#saveBottlePhoto').checked;
+    const photo = pendingPhoto && keepPhoto ? pendingPhoto.thumbnailDataUrl : '';
     const existing = state.ingredients.find((entry) => entry.id === editingIngredientId);
     if (existing) {
-      Object.assign(existing, values, { updatedAt: new Date().toISOString(), ...(photo ? { photo } : {}) });
+      Object.assign(existing, values, { updatedAt: new Date().toISOString() });
+      if (photo) existing.photo = photo;
+      else if (!keepPhoto) delete existing.photo;
     } else {
       state.ingredients.push({
         id: uid(),
