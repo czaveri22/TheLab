@@ -101,17 +101,24 @@ function historyEntry(type, title, detail = '', data = {}, at = new Date().toISO
   };
 }
 
+const historyEvictions = new WeakMap();
+
 function addHistory(type, title, detail = '', data = {}) {
   if (!Array.isArray(state.history)) state.history = [];
   const entry = historyEntry(type, title, detail, data);
   state.history.unshift(entry);
-  if (state.history.length > HISTORY_LIMIT) state.history.length = HISTORY_LIMIT;
+  if (state.history.length > HISTORY_LIMIT) historyEvictions.set(entry, state.history.splice(HISTORY_LIMIT));
   return entry;
 }
 
 function removeHistoryEntry(entry) {
   if (!entry) return;
+  const evicted = historyEvictions.get(entry) || [];
   state.history = state.history.filter((candidate) => candidate !== entry && candidate.id !== entry.id);
+  if (evicted.length) {
+    state.history.push(...evicted);
+    historyEvictions.delete(entry);
+  }
 }
 
 function inventoryHistoryDetail(ingredient) {
