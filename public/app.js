@@ -409,7 +409,7 @@ function buildLocalRecipe(candidate, brief) {
   return {
     id: uid(),
     name: generateName(parts),
-    tagline: `An original ${flavor} ${candidate.style} built around ${candidate.base}.`,
+    tagline: `An original ${({ smoke: 'smoky', herbal: 'herbal', tropical: 'tropical', bitter: 'bitter', dark: 'dark', orchard: 'orchard-fruit', spiced: 'spiced', bright: 'bright' })[flavor] || flavor} ${candidate.style} built around ${candidate.base}.`,
     ingredients: compact,
     instructions: styleInstructions[candidate.style],
     pairing: why,
