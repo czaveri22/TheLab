@@ -143,7 +143,7 @@ Use **Import JSON** on the same or another device to replace local state with a 
 - The Gemini key and access token are read only from `env.GEMINI_API_KEY` and `env.ACCESS_TOKEN` inside the Cloudflare Worker.
 - `POST /api/recommend` requires the private bearer-style access token before it can consume Gemini quota.
 - The Gemini key is never shipped in HTML, JavaScript, the manifest, or the service worker; the access token is entered per device and excluded from backups.
-- Gemini requests use the Interactions API with `store: false` and prefix caching disabled so notebook payloads are not retained for server-side conversation state.
+- Gemini requests use the Interactions API with `store: false` and prefix caching disabled so notebook payloads are not retained for server-side conversation state. AI generation still necessarily sends the relevant inventory/preference/rating/note context to Google; review Google's current free-tier data-use terms before using AI with sensitive notes.
 - Gemini quota errors return HTTP 429 with a readable message.
 - AI failures automatically fall back to deterministic local formulation.
 - Repeated identical prompts can be served from Cloudflare's cache and the client-side cache instead of calling Gemini again.
