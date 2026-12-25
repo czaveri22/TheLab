@@ -270,6 +270,20 @@ function generateName(parts) {
   return `${choose(first)} ${choose(second)}`;
 }
 
+function stockBenchRecipe() {
+  return {
+    id: uid(),
+    name: 'Stock the Bench',
+    tagline: 'Add a base spirit or fortified wine plus at least one supporting ingredient to unlock local formulation.',
+    ingredients: [],
+    instructions: ['Open Inventory and add what you currently have, including partial bottles. Citrus, sweeteners, bitters, sodas, herbs, and unusual bottles all increase the design space.'],
+    pairing: 'The local engine creates original combinations from your actual inventory rather than reciting canonical cocktails or pretending a single bottle is a finished drink.',
+    technique: 'Inventory-driven formulation',
+    score: 0,
+    source: 'local'
+  };
+}
+
 function localRecommendations(brief = '', count = 3) {
   const bases = byCategory('base spirit');
   const liqueurs = byCategory('liqueur');
@@ -282,35 +296,32 @@ function localRecommendations(brief = '', count = 3) {
   const bitters = byCategory('bitters');
   const others = byCategory('other');
 
-  if (!state.ingredients.length) {
-    return [{
-      id: uid(),
-      name: 'Stock the Bench',
-      tagline: 'Add a base spirit, a citrus, a sweetener, and one weird ingredient to unlock local formulation.',
-      ingredients: [],
-      instructions: ['Open Inventory and add what you currently have, including partial bottles.'],
-      pairing: 'The local engine creates original combinations from your actual inventory rather than reciting canonical cocktails.',
-      technique: 'Inventory-driven formulation',
-      score: 0,
-      source: 'local'
-    }];
-  }
+  const basePool = bases.length ? bases : fortified;
+  if (state.ingredients.length < 2 || !basePool.length) return [stockBenchRecipe()];
 
   const styles = ['sour', 'stirred', 'spritz'];
   const candidates = [];
-  const basePool = bases.length ? bases : state.ingredients.map((ingredient) => ingredient.name);
 
   for (const base of basePool) {
     for (const style of styles) {
-      const modifier = choose([...liqueurs, ...fortified, ...bittersweet], choose(others, ''));
+      const modifierPool = [...liqueurs, ...fortified, ...bittersweet].filter((item) => item !== base);
+      const modifier = choose(modifierPool, choose(others.filter((item) => item !== base), ''));
       const acid = choose(acids, '');
       const sweetener = choose(sweeteners, '');
       const accent = choose([...produce, ...bittersweet, ...others].filter((item) => item && item !== modifier), '');
       const topper = choose(sodas, '');
       const bittering = choose(bitters, '');
-      candidates.push({ base, style, modifier, acid, sweetener, accent, topper, bitters: bittering });
+      const candidate = { base, style, modifier, acid, sweetener, accent, topper, bitters: bittering };
+      const styleIngredients = {
+        sour: [base, modifier, acid, sweetener, accent, bittering],
+        stirred: [base, modifier, sweetener, accent, bittering],
+        spritz: [base, modifier, acid, accent, topper, bittering]
+      }[style];
+      if (new Set(styleIngredients.filter(Boolean)).size >= 2) candidates.push(candidate);
     }
   }
+
+  if (!candidates.length) return [stockBenchRecipe()];
 
   const unique = new Map();
   for (const candidate of candidates) {
@@ -379,7 +390,20 @@ function buildLocalRecipe(candidate, brief) {
   };
 
   const flavor = inferFlavor(parts.join(' '));
-  const why = `${candidate.base} anchors the drink while ${candidate.modifier || candidate.accent || 'the supporting ingredients'} pushes it toward a ${flavor} profile. ${candidate.acid ? `${candidate.acid} keeps the finish lifted` : 'The texture stays lean'}${candidate.bitters ? `, and ${candidate.bitters} frames the bitterness.` : '.'}`;
+  const flavorText = {
+    smoke: 'smoky depth',
+    herbal: 'herbal aromatics',
+    tropical: 'tropical roundness',
+    bitter: 'bitter edges',
+    dark: 'dark roasted richness',
+    orchard: 'orchard-fruit softness',
+    spiced: 'warm spice',
+    bright: 'bright lift'
+  };
+  const support = candidate.modifier || candidate.accent;
+  const baseFlavor = flavorText[inferFlavor(candidate.base)] || 'structure';
+  const supportFlavor = flavorText[inferFlavor(support)] || 'contrast';
+  const why = `${candidate.base} contributes ${baseFlavor}. ${support ? `${support} adds ${supportFlavor}, creating contrast rather than simply sweetening the base` : 'The supporting ingredient keeps the profile focused'}. ${candidate.acid ? `${candidate.acid} sharpens the finish and keeps the drink from feeling heavy` : 'The texture stays lean'}${candidate.bitters ? `, while ${candidate.bitters} frames the finish with measured bitterness.` : '.'}`;
   const technique = candidate.style === 'sour' ? 'Shake and double-strain' : candidate.style === 'stirred' ? 'Stirred, low dilution' : 'Built highball / spritz';
 
   return {
