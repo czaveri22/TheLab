@@ -160,8 +160,23 @@
         <div class="section-heading">
           <div>
             <p class="eyebrow">Lab notebook</p>
-            <h2 id="recipes-title">Recipes, ratings & notes</h2>
+            <h2 id="recipes-title">History, recipes & notes</h2>
           </div>
+        </div>
+
+        <div class="card history-browser">
+          <div class="section-heading">
+            <h3>Activity history</h3>
+            <span id="historyCount" class="badge">0 events</span>
+          </div>
+          <p class="muted small">A local chronological record of cocktails you generate or save, ratings, tasting-note updates, and inventory additions, edits, and removals.</p>
+          <input id="historySearch" type="search" placeholder="Search cocktails, bottles, ingredients, notes…" autocomplete="off">
+          <div class="mode-switch history-filters" role="group" aria-label="History filter">
+            <button class="mode active" type="button" data-history-filter="all" aria-pressed="true">All</button>
+            <button class="mode" type="button" data-history-filter="cocktail" aria-pressed="false">Cocktails</button>
+            <button class="mode" type="button" data-history-filter="inventory" aria-pressed="false">Inventory</button>
+          </div>
+          <div id="historyTimeline" class="item-list history-list"></div>
         </div>
 
         <div class="card">
@@ -215,9 +230,10 @@
 
         <div class="card">
           <h3>Backup & restore</h3>
-          <p class="muted small">Inventory, bottle thumbnails, preferences, recipes, ratings, and notes stay on this device except when you explicitly generate an AI recommendation or analyze a bottle photo. Export regularly if you replace your phone or clear Safari data.</p>
+          <p class="muted small">Inventory, bottle thumbnails, preferences, recipes, ratings, notes, and activity history stay on this device except when you explicitly generate an AI recommendation or analyze a bottle photo. Export regularly if you replace your phone or clear Safari data.</p>
           <div class="button-row">
             <button id="exportBtn" class="secondary">Export JSON</button>
+            <button id="exportHistoryBtn" class="ghost" type="button">Export readable history</button>
             <label class="file-button">Import JSON<input id="importInput" type="file" accept="application/json"></label>
           </div>
           <p id="backupStatus" class="small muted"></p>
@@ -238,7 +254,7 @@
       <button class="tab active" data-view="home">Home</button>
       <button class="tab" data-view="inventory">Inventory</button>
       <button class="tab" data-view="lab">Lab</button>
-      <button class="tab" data-view="recipes">Notebook</button>
+      <button class="tab" data-view="recipes">History</button>
       <button class="tab" data-view="settings">Settings</button>
     </nav>
   </div>

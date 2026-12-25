@@ -9,7 +9,7 @@ iPhone Safari / Home Screen PWA
 └── Cloudflare Worker free tier
     ├── static assets: HTML, CSS, JS, manifest, icons, splash images
     ├── service worker app-shell cache for offline use
-    ├── localStorage for inventory, compressed bottle thumbnails, recipes, ratings, notes, and preferences
+    ├── localStorage for inventory, compressed bottle thumbnails, recipes, activity history, ratings, notes, and preferences
     ├── POST /api/recommend for cocktail generation
     └── POST /api/analyze-bottle for label-photo intake
         ├── GEMINI_API_KEY and ACCESS_TOKEN stored only as server-side Worker secrets
@@ -20,7 +20,7 @@ iPhone Safari / Home Screen PWA
 
 This uses **Cloudflare Workers static assets**, which is a genuinely free hosting option and the current Cloudflare-recommended model for new full-stack apps. It is simpler than a separate Pages project plus Pages Function: one Worker serves both the app shell and `/api/recommend` from the same HTTPS origin.
 
-There is no database subscription and no server-side user database. Inventory, compressed bottle thumbnails, preferences, recipes, ratings, experimental notes, and cached recommendations stay in browser storage on the device. Export backups before replacing the phone or clearing Safari website data.
+There is no database subscription and no server-side user database. Inventory, compressed bottle thumbnails, preferences, recipes, activity history, ratings, experimental notes, and cached recommendations stay in browser storage on the device. Export backups before replacing the phone or clearing Safari website data.
 
 ## Cost design
 
@@ -153,6 +153,14 @@ Only compressed images leave the device: about 1000 px JPEG for analysis, never 
 
 If the label is unclear, the AI quota is exhausted, or the device is offline, every field remains editable and manual inventory entry continues to work.
 
+## Activity history
+
+The **History** tab keeps a local chronological record of up to 500 events. It records unique cocktails generated in the Lab (including unsaved experiments), saved recipes, ratings, tasting-note updates, removed recipes, and inventory additions, edits, and removals. Search scans cocktail names, bottle names, ingredients, notes, and event details; filters narrow the timeline to cocktails or inventory.
+
+Existing recipes and inventory are seeded into history on first launch after upgrading, using their original creation timestamps when available. History entries deliberately exclude bottle photos and full recipes beyond compact ingredient lists so the timeline does not consume much device storage.
+
+Settings → **Export readable history** downloads a human-readable Markdown timeline separate from the machine-readable JSON backup.
+
 ## Backup format
 
 Settings → **Export JSON** downloads a versioned backup containing:
@@ -161,6 +169,7 @@ Settings → **Export JSON** downloads a versioned backup containing:
 - preferences
 - saved recipes
 - ratings and tasting notes
+- activity history
 - experimental notes
 - local AI cache metadata
 
