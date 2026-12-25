@@ -167,9 +167,12 @@ function ensureHistorySeeded() {
 }
 
 function saveState() {
+  const storageWarning = $('#storageWarning');
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    if (storageWarning) storageWarning.hidden = true;
   } catch (error) {
+    if (storageWarning) storageWarning.hidden = false;
     const photoStatus = $('#photoStatus');
     if (photoStatus) photoStatus.textContent = 'Device storage is full. Remove some bottle photos or export and clear old data.';
     throw error;
@@ -1433,30 +1436,34 @@ function generatedCocktailFingerprint(recipe, brief) {
 }
 
 function recordGeneratedCocktail(recipe, brief = '') {
-  if (!recipe || !Array.isArray(recipe.ingredients) || !recipe.ingredients.length) return false;
+  if (!recipe || !Array.isArray(recipe.ingredients) || !recipe.ingredients.length) return null;
   const fingerprint = generatedCocktailFingerprint(recipe, brief);
   const duplicate = (state.history || []).some((entry) => entry.type === 'cocktail-generated' && entry.data?.fingerprint === fingerprint);
-  if (duplicate) return false;
+  if (duplicate) return null;
   const source = recipe.source === 'ai' ? 'Gemini' : 'Local engine';
   const context = [recipe.tagline, brief ? `Brief: ${brief.slice(0, 160)}` : ''].filter(Boolean).join(' · ');
-  addHistory('cocktail-generated', `Generated ${recipe.name}`, context || `${source} experiment`, {
+  return addHistory('cocktail-generated', `Generated ${recipe.name}`, context || `${source} experiment`, {
     fingerprint,
     source: recipe.source || 'local',
     brief: brief.slice(0, 300),
     ingredients: recipe.ingredients.map(ingredientText).slice(0, 14)
   });
-  return true;
 }
 
 function recordGeneratedCocktails(recipes, brief = '') {
-  return recipes.filter((recipe) => recordGeneratedCocktail(recipe, brief)).length;
+  return recipes.map((recipe) => recordGeneratedCocktail(recipe, brief)).filter(Boolean);
+}
+
+function rollbackHistoryEntries(entries) {
+  [...entries].reverse().forEach((entry) => removeHistoryEntry(entry));
 }
 
 function presentLocalRecommendations(brief, output) {
   const recommendations = localRecommendations(brief, 3);
   recommendations.forEach((rec) => renderRecommendation(rec, output));
-  if (recordGeneratedCocktails(recommendations, brief)) {
-    trySaveState();
+  const recorded = recordGeneratedCocktails(recommendations, brief);
+  if (recorded.length) {
+    if (!trySaveState()) rollbackHistoryEntries(recorded);
     renderHistory();
   }
 }
@@ -1530,12 +1537,17 @@ async function generateWithAi() {
     recipe.score = recipe.score || recipe.confidenceScore || 0;
     state.meta.aiUsage.count += 1;
     state.meta.aiCache[cacheKey] = recipe;
-    recordGeneratedCocktail(recipe, brief);
+    const historyRecord = recordGeneratedCocktail(recipe, brief);
     const entries = Object.entries(state.meta.aiCache);
     if (entries.length > 20) {
       state.meta.aiCache = Object.fromEntries(entries.slice(-20));
     }
-    saveState();
+    try {
+      saveState();
+    } catch (error) {
+      if (historyRecord) removeHistoryEntry(historyRecord);
+      throw error;
+    }
     status.textContent = `${result.cached ? 'Served from Cloudflare cache' : 'Gemini generated a new experiment'} · ${state.meta.aiUsage.count}/${CLIENT_DAILY_AI_LIMIT} client AI uses today.`;
     $('#aiModeBadge').textContent = 'gemini';
     $('#aiModeBadge').className = 'badge';
