@@ -1,0 +1,823 @@
+const STORAGE_KEY = 'thelab-state-v1';
+const AI_ENDPOINT = '/api/recommend';
+const CLIENT_DAILY_AI_LIMIT = 8;
+
+const defaultState = {
+  ingredients: [],
+  preferences: {
+    strength: 'balanced',
+    sweetness: 3,
+    bitterness: 3,
+    adventure: 4,
+    likes: '',
+    dislikes: ''
+  },
+  recipes: [],
+  experimentNotes: '',
+  meta: {
+    createdAt: new Date().toISOString(),
+    lastExport: null,
+    aiUsage: { date: todayKey(), count: 0 },
+    aiCache: {}
+  }
+};
+
+let state = loadState();
+let currentRecommendations = [];
+let editingIngredientId = null;
+
+function deepClone(value) {
+  return typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value));
+}
+
+const $ = (selector) => document.querySelector(selector);
+const $$ = (selector) => [...document.querySelectorAll(selector)];
+
+function todayKey() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return deepClone(defaultState);
+    const parsed = JSON.parse(raw);
+    return mergeState(deepClone(defaultState), parsed);
+  } catch {
+    return deepClone(defaultState);
+  }
+}
+
+function mergeState(base, incoming) {
+  for (const [key, value] of Object.entries(incoming || {})) {
+    if (value && typeof value === 'object' && !Array.isArray(value) && base[key] && typeof base[key] === 'object' && !Array.isArray(base[key])) {
+      base[key] = mergeState(base[key], value);
+    } else {
+      base[key] = value;
+    }
+  }
+  return base;
+}
+
+function saveState() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+}
+
+function uid() {
+  return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function normalize(text) {
+  return String(text || '').toLowerCase().trim();
+}
+
+function tokens(text) {
+  return normalize(text).split(/[^a-z0-9]+/).filter((word) => word.length > 2);
+}
+
+function formatDate(value) {
+  if (!value) return '';
+  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(value));
+}
+
+function setStatus(message, tone = '') {
+  const badge = $('#connectionBadge');
+  badge.textContent = message;
+  badge.className = `badge ${tone}`.trim();
+}
+
+function updateConnection() {
+  setStatus(navigator.onLine ? 'online + offline-ready' : 'offline-ready', navigator.onLine ? '' : 'warn');
+}
+
+function switchView(view) {
+  $$('.view').forEach((el) => el.classList.toggle('active', el.id === `view-${view}`));
+  $$('.tab').forEach((el) => el.classList.toggle('active', el.dataset.view === view));
+  window.scrollTo({ top: 0, behavior: 'auto' });
+}
+
+function categoryOf(ingredient) {
+  return ingredient.category || 'other';
+}
+
+function ingredientLabel(ingredient) {
+  return `${ingredient.name}${ingredient.amount ? ` (${ingredient.amount})` : ''}`;
+}
+
+function renderAll() {
+  renderStats();
+  renderInventory();
+  renderRecipes();
+  renderPreferences();
+  renderHomeSuggestions();
+  $('#experimentNotes').value = state.experimentNotes || '';
+  $('#backupStatus').textContent = state.meta.lastExport ? `Last export: ${formatDate(state.meta.lastExport)}` : 'No export recorded on this device yet.';
+}
+
+function renderStats() {
+  $('#ingredientCount').textContent = state.ingredients.length;
+  $('#recipeCount').textContent = state.recipes.length;
+  $('#ratingCount').textContent = state.recipes.filter((recipe) => Number(recipe.rating) > 0).length;
+}
+
+function renderInventory() {
+  const list = $('#inventoryList');
+  list.innerHTML = '';
+  if (!state.ingredients.length) {
+    list.innerHTML = '<div class="empty">Add bottles, modifiers, citrus, sweeteners, bitters, and produce. The more specific your notes, the better the recommendations.</div>';
+    return;
+  }
+
+  const sorted = [...state.ingredients].sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
+  for (const ingredient of sorted) {
+    const item = document.createElement('article');
+    item.className = 'item';
+    const top = document.createElement('div');
+    top.className = 'item-top';
+    const body = document.createElement('div');
+    const title = document.createElement('h3');
+    title.textContent = ingredient.name;
+    const meta = document.createElement('div');
+    meta.className = 'item-meta';
+    meta.textContent = `${ingredient.category}${ingredient.amount ? ` · ${ingredient.amount}` : ''}`;
+    body.append(title, meta);
+    const actions = document.createElement('div');
+    actions.className = 'item-actions';
+    const edit = document.createElement('button');
+    edit.className = 'ghost';
+    edit.textContent = 'Edit';
+    edit.addEventListener('click', () => editIngredient(ingredient.id));
+    const remove = document.createElement('button');
+    remove.className = 'ghost';
+    remove.textContent = 'Remove';
+    remove.addEventListener('click', () => removeIngredient(ingredient.id));
+    actions.append(edit, remove);
+    top.append(body, actions);
+    item.append(top);
+    if (ingredient.notes) {
+      const notes = document.createElement('p');
+      notes.className = 'muted small';
+      notes.textContent = ingredient.notes;
+      item.append(notes);
+    }
+    list.append(item);
+  }
+}
+
+function editIngredient(id) {
+  const ingredient = state.ingredients.find((entry) => entry.id === id);
+  if (!ingredient) return;
+  editingIngredientId = id;
+  $('#ingredientName').value = ingredient.name;
+  $('#ingredientCategory').value = ingredient.category;
+  $('#ingredientAmount').value = ingredient.amount || '';
+  $('#ingredientNotes').value = ingredient.notes || '';
+  $('#ingredientSubmit').textContent = 'Save ingredient';
+  switchView('inventory');
+  $('#ingredientName').focus();
+}
+
+function removeIngredient(id, rerender = true) {
+  state.ingredients = state.ingredients.filter((entry) => entry.id !== id);
+  saveState();
+  if (rerender) renderAll();
+}
+
+function renderPreferences() {
+  $('#prefStrength').value = state.preferences.strength || 'balanced';
+  $('#prefSweetness').value = state.preferences.sweetness || 3;
+  $('#prefBitterness').value = state.preferences.bitterness || 3;
+  $('#prefAdventure').value = state.preferences.adventure || 4;
+  $('#prefLikes').value = state.preferences.likes || '';
+  $('#prefDislikes').value = state.preferences.dislikes || '';
+  updateRangeLabels();
+}
+
+function updateRangeLabels() {
+  $('#sweetnessValue').textContent = $('#prefSweetness').value;
+  $('#bitternessValue').textContent = $('#prefBitterness').value;
+  $('#adventureValue').textContent = $('#prefAdventure').value;
+}
+
+function ingredientMemory() {
+  const memory = new Map();
+  for (const recipe of state.recipes) {
+    const rating = Number(recipe.rating || 0);
+    if (!rating) continue;
+    const weight = rating >= 4 ? rating - 2 : -(4 - rating);
+    for (const ingredient of recipe.ingredients || []) {
+      const name = normalize(typeof ingredient === 'string' ? ingredient : ingredient.item);
+      if (!name) continue;
+      memory.set(name, (memory.get(name) || 0) + weight);
+      for (const token of tokens(name)) memory.set(token, (memory.get(token) || 0) + weight * 0.35);
+    }
+  }
+  return memory;
+}
+
+function preferenceScore(candidate, brief = '') {
+  const text = normalize(`${candidate.base} ${candidate.modifier} ${candidate.accent} ${candidate.sweetener} ${candidate.acid} ${candidate.bitters}`);
+  const words = tokens(`${text} ${brief}`);
+  const memory = ingredientMemory();
+  let score = 50 + Number(state.preferences.adventure || 3) * 4;
+
+  for (const word of words) score += memory.get(word) || 0;
+  for (const like of tokens(state.preferences.likes)) if (text.includes(like)) score += 10;
+  for (const dislike of tokens(state.preferences.dislikes)) if (text.includes(dislike)) score -= 32;
+  for (const word of tokens(brief)) if (text.includes(word)) score += 8;
+
+  if (state.preferences.strength === 'low' && candidate.style === 'spritz') score += 14;
+  if (state.preferences.strength === 'strong' && candidate.style === 'stirred') score += 14;
+  if (state.preferences.strength === 'balanced' && candidate.style === 'sour') score += 8;
+  return Math.max(1, Math.min(99, Math.round(score)));
+}
+
+function choose(list, fallback = '') {
+  if (!list.length) return fallback;
+  return list[Math.floor(Math.random() * list.length)];
+}
+
+function byCategory(category) {
+  return state.ingredients.filter((ingredient) => categoryOf(ingredient) === category).map((ingredient) => ingredient.name);
+}
+
+function inferFlavor(text) {
+  const value = normalize(text);
+  if (/mezcal|smoke|peat|laphroaig/.test(value)) return 'smoke';
+  if (/gin|juniper|rosemary|thyme|basil|herb/.test(value)) return 'herbal';
+  if (/rum|pineapple|banana|coconut|mango|passion/.test(value)) return 'tropical';
+  if (/amaro|campari|aperol|bitter|fernet|cynar/.test(value)) return 'bitter';
+  if (/coffee|cacao|chocolate|vanilla/.test(value)) return 'dark';
+  if (/apple|pear|grape|wine|vermouth|sherry/.test(value)) return 'orchard';
+  if (/ginger|pepper|spice|cinnamon|clove/.test(value)) return 'spiced';
+  return 'bright';
+}
+
+function generateName(parts) {
+  const flavor = inferFlavor(parts.join(' '));
+  const first = {
+    smoke: ['Ember', 'Smoke Signal', 'Charred', 'Nocturne'],
+    herbal: ['Greenhouse', 'Botanical', 'Garden', 'Juniper'],
+    tropical: ['Monsoon', 'Sunlit', 'Latitude', 'Golden'],
+    bitter: ['Scarlet', 'Bitter', 'Copper', 'Aperitivo'],
+    dark: ['Velvet', 'Midnight', 'Roasted', 'Blackbird'],
+    orchard: ['Orchard', 'Harvest', 'Cellar', 'Golden'],
+    spiced: ['Spice Route', 'Cinder', 'Peppered', 'Amber'],
+    bright: ['Glass', 'Neon', 'Meridian', 'Prism']
+  }[flavor] || ['Laboratory'];
+  const second = ['Artifact', 'Theorem', 'Almanac', 'Static', 'Weather', 'Experiment', 'Signal', 'Muse', 'Circuit', 'Hour'];
+  return `${choose(first)} ${choose(second)}`;
+}
+
+function localRecommendations(brief = '', count = 3) {
+  const bases = byCategory('base spirit');
+  const liqueurs = byCategory('liqueur');
+  const fortified = byCategory('fortified wine');
+  const bittersweet = byCategory('bitter');
+  const acids = byCategory('citrus');
+  const sweeteners = byCategory('sweetener');
+  const produce = byCategory('produce');
+  const sodas = byCategory('soda');
+  const bitters = byCategory('bitters');
+  const others = byCategory('other');
+
+  if (!state.ingredients.length) {
+    return [{
+      id: uid(),
+      name: 'Stock the Bench',
+      tagline: 'Add a base spirit, a citrus, a sweetener, and one weird ingredient to unlock local formulation.',
+      ingredients: [],
+      instructions: ['Open Inventory and add what you currently have, including partial bottles.'],
+      pairing: 'The local engine creates original combinations from your actual inventory rather than reciting canonical cocktails.',
+      technique: 'Inventory-driven formulation',
+      score: 0,
+      source: 'local'
+    }];
+  }
+
+  const styles = ['sour', 'stirred', 'spritz'];
+  const candidates = [];
+  const basePool = bases.length ? bases : state.ingredients.map((ingredient) => ingredient.name);
+
+  for (const base of basePool) {
+    for (const style of styles) {
+      const modifier = choose([...liqueurs, ...fortified, ...bittersweet], choose(others, ''));
+      const acid = choose(acids, '');
+      const sweetener = choose(sweeteners, '');
+      const accent = choose([...produce, ...bittersweet, ...others].filter((item) => item && item !== modifier), '');
+      const topper = choose(sodas, '');
+      const bittering = choose(bitters, '');
+      candidates.push({ base, style, modifier, acid, sweetener, accent, topper, bitters: bittering });
+    }
+  }
+
+  const unique = new Map();
+  for (const candidate of candidates) {
+    const score = preferenceScore(candidate, brief);
+    const key = `${candidate.base}-${candidate.style}-${candidate.modifier}-${candidate.accent}`;
+    if (!unique.has(key) || unique.get(key).score < score) unique.set(key, { ...candidate, score });
+  }
+
+  return [...unique.values()]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, count)
+    .map((candidate) => buildLocalRecipe(candidate, brief));
+}
+
+function amountOrDash(name, amount) {
+  return name && amount ? { item: name, amount } : null;
+}
+
+function buildLocalRecipe(candidate, brief) {
+  const parts = [candidate.base, candidate.modifier, candidate.accent].filter(Boolean);
+  const strong = state.preferences.strength === 'strong';
+  const low = state.preferences.strength === 'low';
+  const sweetScale = Number(state.preferences.sweetness || 3);
+  const bitterScale = Number(state.preferences.bitterness || 3);
+  const ingredients = [];
+
+  if (candidate.style === 'sour') {
+    ingredients.push(amountOrDash(candidate.base, low ? '1 oz' : strong ? '2 1/4 oz' : '2 oz'));
+    ingredients.push(amountOrDash(candidate.modifier, candidate.modifier ? '1/2 oz' : null));
+    ingredients.push(amountOrDash(candidate.acid, candidate.acid ? '3/4 oz' : null));
+    ingredients.push(amountOrDash(candidate.sweetener, candidate.sweetener ? sweetScale >= 4 ? '3/4 oz' : '1/2 oz' : null));
+    ingredients.push(amountOrDash(candidate.accent, candidate.accent ? inferFlavor(candidate.accent) === 'herbal' ? '6–8 leaves, gently pressed' : '1/4 oz or 2 small pieces' : null));
+    ingredients.push(amountOrDash(candidate.bitters, candidate.bitters ? bitterScale >= 4 ? '3 dashes' : '2 dashes' : null));
+  } else if (candidate.style === 'stirred') {
+    ingredients.push(amountOrDash(candidate.base, strong ? '2 1/2 oz' : '2 oz'));
+    ingredients.push(amountOrDash(candidate.modifier, candidate.modifier ? '3/4 oz' : null));
+    ingredients.push(amountOrDash(candidate.accent, candidate.accent ? '1/4 oz' : null));
+    ingredients.push(amountOrDash(candidate.bitters, candidate.bitters ? bitterScale >= 4 ? '3 dashes' : '1 dash' : null));
+    ingredients.push(amountOrDash(candidate.sweetener, candidate.sweetener && sweetScale >= 4 ? '1 barspoon' : null));
+  } else {
+    ingredients.push(amountOrDash(candidate.base, low ? '3/4 oz' : '1 1/2 oz'));
+    ingredients.push(amountOrDash(candidate.modifier, candidate.modifier ? '1 oz' : null));
+    ingredients.push(amountOrDash(candidate.acid, candidate.acid ? '1/2 oz' : null));
+    ingredients.push(amountOrDash(candidate.accent, candidate.accent ? '1/4 oz or expressed peel' : null));
+    ingredients.push(amountOrDash(candidate.topper, candidate.topper ? '2–3 oz' : null));
+    ingredients.push(amountOrDash(candidate.bitters, candidate.bitters ? '2 dashes' : null));
+  }
+
+  const compact = ingredients.filter(Boolean);
+  const styleInstructions = {
+    sour: [
+      'Add all ingredients to a shaker with ice.',
+      'Shake hard for 10–12 seconds, then double-strain into a chilled coupe.',
+      'Taste before garnishing; adjust the sweetener by 1/4 oz if the acid feels sharp.'
+    ],
+    stirred: [
+      'Add all ingredients to a mixing glass with dense ice.',
+      'Stir for 20–25 seconds until cold and slightly diluted.',
+      'Strain over a large cube or into a chilled Nick & Nora glass.'
+    ],
+    spritz: [
+      'Build over ice in a highball or wine glass, adding the topper last.',
+      'Lift once with a bar spoon to integrate without losing carbonation.',
+      'Garnish with a peel, herb sprig, or dehydrated wheel that echoes the accent ingredient.'
+    ]
+  };
+
+  const flavor = inferFlavor(parts.join(' '));
+  const why = `${candidate.base} anchors the drink while ${candidate.modifier || candidate.accent || 'the supporting ingredients'} pushes it toward a ${flavor} profile. ${candidate.acid ? `${candidate.acid} keeps the finish lifted` : 'The texture stays lean'}${candidate.bitters ? `, and ${candidate.bitters} frames the bitterness.` : '.'}`;
+  const technique = candidate.style === 'sour' ? 'Shake and double-strain' : candidate.style === 'stirred' ? 'Stirred, low dilution' : 'Built highball / spritz';
+
+  return {
+    id: uid(),
+    name: generateName(parts),
+    tagline: `An original ${flavor} ${candidate.style} built around ${candidate.base}.`,
+    ingredients: compact,
+    instructions: styleInstructions[candidate.style],
+    pairing: why,
+    technique,
+    score: candidate.score,
+    source: 'local',
+    brief,
+    createdAt: new Date().toISOString()
+  };
+}
+
+function renderHomeSuggestions() {
+  const container = $('#homeSuggestions');
+  container.innerHTML = '';
+  const recs = localRecommendations('', 2);
+  recs.forEach((rec) => renderRecommendation(rec, container, { compact: true }));
+}
+
+function ingredientText(ingredient) {
+  if (typeof ingredient === 'string') return ingredient;
+  return `${ingredient.amount ? `${ingredient.amount} ` : ''}${ingredient.item || ingredient.name || ''}`.trim();
+}
+
+function normalizeRecipe(recipe) {
+  return {
+    id: recipe.id || uid(),
+    name: recipe.name || 'Untitled Experiment',
+    tagline: recipe.tagline || recipe.summary || '',
+    ingredients: Array.isArray(recipe.ingredients) ? recipe.ingredients : [],
+    instructions: Array.isArray(recipe.instructions) ? recipe.instructions : String(recipe.instructions || '').split('\n').filter(Boolean),
+    pairing: recipe.pairing || recipe.flavorPairing || recipe.why || '',
+    technique: recipe.technique || '',
+    score: Number(recipe.score || 0),
+    confidenceScore: Number(recipe.confidenceScore || 0),
+    source: recipe.source || 'ai',
+    rating: Number(recipe.rating || 0),
+    notes: recipe.notes || '',
+    createdAt: recipe.createdAt || new Date().toISOString()
+  };
+}
+
+function renderRecommendation(recipeInput, container) {
+  const recipe = normalizeRecipe(recipeInput);
+  currentRecommendations.push(recipe);
+  const node = $('#recommendationTemplate').content.firstElementChild.cloneNode(true);
+  node.querySelector('.rec-name').textContent = recipe.name;
+  node.querySelector('.rec-tagline').textContent = recipe.tagline;
+  const score = node.querySelector('.rec-score');
+  score.textContent = recipe.score ? `${recipe.score}% fit` : recipe.source === 'ai' ? 'gemini' : 'local';
+  if (!recipe.score) score.classList.add('warn');
+
+  const ingredients = node.querySelector('.rec-ingredients');
+  if (recipe.ingredients.length) {
+    for (const ingredient of recipe.ingredients) {
+      const row = document.createElement('div');
+      row.className = 'rec-ingredient';
+      const item = document.createElement('span');
+      const amount = document.createElement('strong');
+      if (typeof ingredient === 'string') {
+        item.textContent = ingredient;
+        amount.textContent = '';
+      } else {
+        item.textContent = ingredient.item || ingredient.name || '';
+        amount.textContent = ingredient.amount || '';
+      }
+      row.append(amount, item);
+      ingredients.append(row);
+    }
+  } else {
+    ingredients.remove();
+  }
+
+  const details = node.querySelector('.rec-details');
+  if (recipe.pairing) {
+    const pairing = document.createElement('div');
+    pairing.innerHTML = `<strong>Flavor logic:</strong> `;
+    pairing.append(document.createTextNode(recipe.pairing));
+    details.append(pairing);
+  }
+  if (recipe.technique) {
+    const technique = document.createElement('div');
+    technique.innerHTML = `<strong>Technique:</strong> `;
+    technique.append(document.createTextNode(recipe.technique));
+    details.append(technique);
+  }
+  if (recipe.instructions.length) {
+    const listWrap = document.createElement('div');
+    const label = document.createElement('strong');
+    label.textContent = 'Method';
+    const list = document.createElement('ol');
+    for (const step of recipe.instructions) {
+      const li = document.createElement('li');
+      li.textContent = step;
+      list.append(li);
+    }
+    listWrap.append(label, list);
+    details.append(listWrap);
+  }
+
+  node.querySelector('.save-recipe').addEventListener('click', (event) => {
+    saveRecipe(recipe);
+    event.target.textContent = 'Saved';
+    event.target.disabled = true;
+  });
+  node.querySelector('.copy-recipe').addEventListener('click', async () => {
+    const text = recipeToText(recipe);
+    await navigator.clipboard.writeText(text);
+  });
+  container.prepend(node);
+}
+
+function recipeToText(recipe) {
+  return [
+    recipe.name,
+    recipe.tagline,
+    '',
+    ...recipe.ingredients.map((ingredient) => `- ${ingredientText(ingredient)}`),
+    '',
+    ...recipe.instructions.map((step, index) => `${index + 1}. ${step}`),
+    recipe.pairing ? `\nFlavor logic: ${recipe.pairing}` : '',
+    recipe.technique ? `Technique: ${recipe.technique}` : ''
+  ].filter(Boolean).join('\n');
+}
+
+function saveRecipe(recipeInput) {
+  const recipe = normalizeRecipe(recipeInput);
+  recipe.id = uid();
+  recipe.createdAt = new Date().toISOString();
+  state.recipes.unshift(recipe);
+  saveState();
+  renderAll();
+}
+
+function renderRecipes() {
+  const list = $('#recipeList');
+  list.innerHTML = '';
+  if (!state.recipes.length) {
+    list.innerHTML = '<div class="empty">Saved experiments will appear here with rating controls and tasting notes.</div>';
+    return;
+  }
+
+  for (const recipe of state.recipes) {
+    const item = document.createElement('article');
+    item.className = 'item';
+    const top = document.createElement('div');
+    top.className = 'item-top';
+    const body = document.createElement('div');
+    const title = document.createElement('h3');
+    title.textContent = recipe.name;
+    const meta = document.createElement('div');
+    meta.className = 'item-meta';
+    meta.textContent = `${recipe.source || 'lab'} · ${formatDate(recipe.createdAt)}`;
+    body.append(title, meta);
+    const remove = document.createElement('button');
+    remove.className = 'ghost';
+    remove.textContent = 'Remove';
+    remove.addEventListener('click', () => {
+      state.recipes = state.recipes.filter((entry) => entry.id !== recipe.id);
+      saveState();
+      renderAll();
+    });
+    top.append(body, remove);
+    item.append(top);
+
+    if (recipe.tagline) {
+      const tagline = document.createElement('p');
+      tagline.className = 'muted small';
+      tagline.textContent = recipe.tagline;
+      item.append(tagline);
+    }
+
+    const stars = document.createElement('div');
+    stars.className = 'stars';
+    for (let value = 1; value <= 5; value++) {
+      const star = document.createElement('button');
+      star.className = `star ${Number(recipe.rating) >= value ? 'active' : ''}`;
+      star.type = 'button';
+      star.textContent = '★';
+      star.setAttribute('aria-label', `Rate ${value} stars`);
+      star.addEventListener('click', () => {
+        recipe.rating = value;
+        saveState();
+        renderAll();
+      });
+      stars.append(star);
+    }
+    item.append(stars);
+
+    const ingredients = document.createElement('p');
+    ingredients.className = 'small';
+    ingredients.textContent = recipe.ingredients.map(ingredientText).join(' · ');
+    item.append(ingredients);
+
+    const note = document.createElement('textarea');
+    note.rows = 2;
+    note.placeholder = 'Tasting notes and iteration feedback…';
+    note.value = recipe.notes || '';
+    const actions = document.createElement('div');
+    actions.className = 'item-actions';
+    const saveNote = document.createElement('button');
+    saveNote.className = 'secondary';
+    saveNote.textContent = 'Save note';
+    saveNote.addEventListener('click', () => {
+      recipe.notes = note.value;
+      saveState();
+      renderAll();
+    });
+    const copy = document.createElement('button');
+    copy.className = 'ghost';
+    copy.textContent = 'Copy recipe';
+    copy.addEventListener('click', () => navigator.clipboard.writeText(recipeToText(recipe)));
+    actions.append(saveNote, copy);
+    item.append(note, actions);
+    list.append(item);
+  }
+}
+
+function summarizeRatings() {
+  return state.recipes
+    .filter((recipe) => Number(recipe.rating) > 0 || recipe.notes)
+    .slice(0, 12)
+    .map((recipe) => ({
+      name: recipe.name,
+      rating: recipe.rating,
+      notes: recipe.notes,
+      ingredients: recipe.ingredients.map(ingredientText)
+    }));
+}
+
+function stableHash(text) {
+  let hash = 5381;
+  for (let index = 0; index < text.length; index++) hash = ((hash << 5) + hash) ^ text.charCodeAt(index);
+  return (hash >>> 0).toString(36);
+}
+
+function buildAiPayload(brief) {
+  return {
+    brief,
+    inventory: state.ingredients.map((ingredient) => ({
+      name: ingredient.name,
+      category: ingredient.category,
+      amount: ingredient.amount,
+      notes: ingredient.notes
+    })),
+    preferences: state.preferences,
+    ratings: summarizeRatings(),
+    experimentNotes: String(state.experimentNotes || '').slice(0, 2500),
+    outputContract: 'Return one original cocktail as strict JSON with name, tagline, ingredients array of {item, amount}, instructions array, pairing, technique, and confidenceScore from 1-99. Invent the drink; do not merely name an existing classic.'
+  };
+}
+
+function resetUsageIfNeeded() {
+  if (state.meta.aiUsage.date !== todayKey()) state.meta.aiUsage = { date: todayKey(), count: 0 };
+}
+
+async function generateWithAi() {
+  const output = $('#labOutput');
+  const status = $('#aiStatus');
+  const brief = $('#brief').value.trim();
+  resetUsageIfNeeded();
+
+  if (state.meta.aiUsage.count >= CLIENT_DAILY_AI_LIMIT) {
+    status.textContent = `Local daily AI limit reached (${CLIENT_DAILY_AI_LIMIT}). Using the offline engine instead.`;
+    localRecommendations(brief, 3).forEach((rec) => renderRecommendation(rec, output));
+    $('#aiModeBadge').textContent = 'local fallback';
+    $('#aiModeBadge').className = 'badge warn';
+    return;
+  }
+
+  const payload = buildAiPayload(brief);
+  const cacheKey = stableHash(JSON.stringify(payload));
+  const cached = state.meta.aiCache[cacheKey];
+  if (cached) {
+    status.textContent = 'Loaded a cached Gemini recommendation without using the API.';
+    renderRecommendation({ ...cached, source: 'ai' }, output);
+    return;
+  }
+
+  status.textContent = 'Asking Gemini through the secure Cloudflare proxy…';
+  $('#aiGenerateBtn').disabled = true;
+  try {
+    const response = await fetch(AI_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const quota = response.status === 429;
+      throw new Error(result.message || (quota ? 'Gemini free-tier quota is exhausted for now.' : 'The AI proxy is unavailable.'));
+    }
+    const recipe = normalizeRecipe(result.recommendation || result);
+    recipe.source = 'ai';
+    recipe.score = recipe.score || recipe.confidenceScore || 0;
+    state.meta.aiUsage.count += 1;
+    state.meta.aiCache[cacheKey] = recipe;
+    const entries = Object.entries(state.meta.aiCache);
+    if (entries.length > 20) {
+      state.meta.aiCache = Object.fromEntries(entries.slice(-20));
+    }
+    saveState();
+    status.textContent = `${result.cached ? 'Served from Cloudflare cache' : 'Gemini generated a new experiment'} · ${state.meta.aiUsage.count}/${CLIENT_DAILY_AI_LIMIT} client AI uses today.`;
+    $('#aiModeBadge').textContent = 'gemini';
+    $('#aiModeBadge').className = 'badge';
+    renderRecommendation(recipe, output);
+  } catch (error) {
+    status.textContent = `${error.message} Falling back to the local engine.`;
+    $('#aiModeBadge').textContent = 'local fallback';
+    $('#aiModeBadge').className = 'badge warn';
+    localRecommendations(brief, 3).forEach((rec) => renderRecommendation(rec, output));
+  } finally {
+    $('#aiGenerateBtn').disabled = false;
+  }
+}
+
+function exportData() {
+  const data = {
+    app: 'THE LAB',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    state
+  };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `the-lab-backup-${todayKey()}.json`;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  state.meta.lastExport = new Date().toISOString();
+  saveState();
+  renderAll();
+}
+
+async function importData(file) {
+  if (!file) return;
+  if (!window.confirm('Importing a backup will replace the data currently stored on this device. Continue?')) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    const incoming = parsed.state || parsed;
+    if (!incoming || !Array.isArray(incoming.ingredients) || !Array.isArray(incoming.recipes)) {
+      throw new Error('This file does not look like a THE LAB backup.');
+    }
+    state = mergeState(deepClone(defaultState), incoming);
+    saveState();
+    renderAll();
+    $('#backupStatus').textContent = 'Backup imported successfully.';
+  } catch (error) {
+    $('#backupStatus').textContent = error.message;
+  }
+}
+
+function wireEvents() {
+  $$('.tab').forEach((button) => button.addEventListener('click', () => switchView(button.dataset.view)));
+
+  $('#ingredientForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const name = $('#ingredientName').value.trim();
+    if (!name) return;
+    const values = {
+      name,
+      category: $('#ingredientCategory').value,
+      amount: $('#ingredientAmount').value.trim(),
+      notes: $('#ingredientNotes').value.trim()
+    };
+    const existing = state.ingredients.find((entry) => entry.id === editingIngredientId);
+    if (existing) {
+      Object.assign(existing, values, { updatedAt: new Date().toISOString() });
+    } else {
+      state.ingredients.push({
+        id: uid(),
+        ...values,
+        createdAt: new Date().toISOString()
+      });
+    }
+    editingIngredientId = null;
+    $('#ingredientSubmit').textContent = 'Add ingredient';
+    event.target.reset();
+    saveState();
+    renderAll();
+  });
+
+  $('#preferencesForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    state.preferences = {
+      strength: $('#prefStrength').value,
+      sweetness: Number($('#prefSweetness').value),
+      bitterness: Number($('#prefBitterness').value),
+      adventure: Number($('#prefAdventure').value),
+      likes: $('#prefLikes').value.trim(),
+      dislikes: $('#prefDislikes').value.trim()
+    };
+    saveState();
+    renderAll();
+  });
+  ['#prefSweetness', '#prefBitterness', '#prefAdventure'].forEach((selector) => $(selector).addEventListener('input', updateRangeLabels));
+
+  $('#saveNotesBtn').addEventListener('click', () => {
+    state.experimentNotes = $('#experimentNotes').value;
+    saveState();
+  });
+
+  $('#localGenerateBtn').addEventListener('click', () => {
+    const output = $('#labOutput');
+    localRecommendations($('#brief').value.trim(), 3).forEach((rec) => renderRecommendation(rec, output));
+    $('#aiStatus').textContent = 'Generated locally from inventory, ratings, preferences, and your brief.';
+  });
+  $('#quickLocalBtn').addEventListener('click', () => {
+    switchView('lab');
+    $('#localGenerateBtn').click();
+  });
+  $('#refreshLocalBtn').addEventListener('click', renderHomeSuggestions);
+  $('#aiGenerateBtn').addEventListener('click', generateWithAi);
+  $('#exportBtn').addEventListener('click', exportData);
+  $('#importInput').addEventListener('change', (event) => importData(event.target.files[0]));
+
+  window.addEventListener('online', updateConnection);
+  window.addEventListener('offline', updateConnection);
+}
+
+async function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  try {
+    await navigator.serviceWorker.register('sw.js');
+  } catch {
+    setStatus('offline cache unavailable', 'warn');
+  }
+}
+
+wireEvents();
+renderAll();
+updateConnection();
+registerServiceWorker();
