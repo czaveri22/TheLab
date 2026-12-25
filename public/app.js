@@ -324,7 +324,12 @@ function localRecommendations(brief = '', count = 3) {
         stirred: [base, modifier, sweetener, accent, bittering],
         spritz: [base, modifier, acid, accent, topper, bittering]
       }[style];
-      if (new Set(styleIngredients.filter(Boolean)).size >= 2) candidates.push(candidate);
+      const structurallyComplete = {
+        sour: Boolean(acid && sweetener),
+        stirred: Boolean(modifier || accent),
+        spritz: Boolean(topper && (modifier || acid || accent || bittering))
+      }[style];
+      if (structurallyComplete && new Set(styleIngredients.filter(Boolean)).size >= 2) candidates.push(candidate);
     }
   }
 
