@@ -30,6 +30,8 @@ const checks = [
   ['service worker registration', client.includes('serviceWorker')],
   ['server-side Gemini secret', worker.includes('context.env.GEMINI_API_KEY')],
   ['private AI access token', worker.includes('env.ACCESS_TOKEN') && client.includes('X-Lab-Access-Token')],
+  ['photo intake UI', html.includes('bottlePhotoInput') && html.includes('capture="environment"')],
+  ['secure bottle vision endpoint', worker.includes('/api/analyze-bottle') && client.includes('/api/analyze-bottle')],
   ['quota handling', worker.includes('status === 429')],
   ['local fallback engine', client.includes('localRecommendations')],
   ['export support', client.includes('exportData')],

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'the-lab-v1';
+const CACHE_NAME = 'the-lab-v2';
 const APP_SHELL = [
   './',
   './index.html',

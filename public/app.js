@@ -1,6 +1,7 @@
 const STORAGE_KEY = 'thelab-state-v1';
 const ACCESS_TOKEN_KEY = 'thelab-access-token';
 const AI_ENDPOINT = '/api/recommend';
+const VISION_ENDPOINT = '/api/analyze-bottle';
 const CLIENT_DAILY_AI_LIMIT = 8;
 
 const defaultState = {
@@ -26,6 +27,7 @@ const defaultState = {
 let state = loadState();
 let currentRecommendations = [];
 let editingIngredientId = null;
+let pendingPhoto = null;
 
 function deepClone(value) {
   return typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value));
@@ -64,7 +66,13 @@ function mergeState(base, incoming) {
 }
 
 function saveState() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch (error) {
+    const photoStatus = $('#photoStatus');
+    if (photoStatus) photoStatus.textContent = 'Device storage is full. Remove some bottle photos or export and clear old data.';
+    throw error;
+  }
 }
 
 function uid() {
@@ -77,6 +85,121 @@ function normalize(text) {
 
 function accessToken() {
   return localStorage.getItem(ACCESS_TOKEN_KEY) || '';
+}
+
+function loadImageFile(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(image);
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('This photo format could not be read. Try retaking it with the iPhone camera.'));
+    };
+    image.src = url;
+  });
+}
+
+function renderCompressedImage(image, maxDimension, quality) {
+  const width = image.naturalWidth || image.width;
+  const height = image.naturalHeight || image.height;
+  const scale = Math.min(1, maxDimension / Math.max(width, height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#111';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', quality);
+}
+
+async function prepareBottlePhoto(file) {
+  if (!file || (file.type && !file.type.startsWith('image/'))) throw new Error('Choose a bottle photo first.');
+  const image = await loadImageFile(file);
+  const analysisDataUrl = renderCompressedImage(image, 1000, 0.78);
+  const thumbnailDataUrl = renderCompressedImage(image, 420, 0.66);
+  return {
+    analysisDataUrl,
+    thumbnailDataUrl,
+    base64: analysisDataUrl.split(',')[1],
+    mimeType: 'image/jpeg'
+  };
+}
+
+function clearPendingPhoto(message = '') {
+  pendingPhoto = null;
+  const input = $('#bottlePhotoInput');
+  const previewWrap = $('#photoPreviewWrap');
+  const preview = $('#bottlePhotoPreview');
+  input.value = '';
+  preview.removeAttribute('src');
+  previewWrap.hidden = true;
+  $('#analyzePhotoBtn').disabled = true;
+  $('#clearPhotoBtn').disabled = true;
+  $('#photoStatus').textContent = message;
+}
+
+async function handleBottlePhotoSelection(file) {
+  clearPendingPhoto();
+  if (!file) return;
+  $('#photoStatus').textContent = 'Compressing photo on this device…';
+  try {
+    pendingPhoto = await prepareBottlePhoto(file);
+    $('#bottlePhotoPreview').src = pendingPhoto.analysisDataUrl;
+    $('#photoPreviewWrap').hidden = false;
+    $('#analyzePhotoBtn').disabled = false;
+    $('#clearPhotoBtn').disabled = false;
+    $('#photoStatus').textContent = 'Photo ready. Read the label with Gemini or enter the bottle manually.';
+  } catch (error) {
+    clearPendingPhoto(error.message);
+  }
+}
+
+async function analyzeBottlePhoto() {
+  if (!pendingPhoto) return;
+  const status = $('#photoStatus');
+  const button = $('#analyzePhotoBtn');
+  resetUsageIfNeeded();
+
+  if (state.meta.aiUsage.count >= CLIENT_DAILY_AI_LIMIT) {
+    status.textContent = `Local daily AI limit reached (${CLIENT_DAILY_AI_LIMIT}). Enter this bottle manually or try again tomorrow.`;
+    return;
+  }
+
+  status.textContent = 'Reading the label through the secure Cloudflare proxy…';
+  button.disabled = true;
+  try {
+    const response = await fetch(VISION_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Lab-Access-Token': accessToken()
+      },
+      body: JSON.stringify({ image: pendingPhoto.base64, mimeType: pendingPhoto.mimeType })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.message || 'The bottle-analysis proxy is unavailable.');
+
+    const analysis = result.analysis || {};
+    const categories = [...$('#ingredientCategory').options].map((option) => option.value);
+    if (analysis.name) $('#ingredientName').value = String(analysis.name).slice(0, 120);
+    if (categories.includes(analysis.category)) $('#ingredientCategory').value = analysis.category;
+    if (analysis.amount) $('#ingredientAmount').value = String(analysis.amount).slice(0, 80);
+    if (analysis.notes) $('#ingredientNotes').value = String(analysis.notes).slice(0, 500);
+
+    state.meta.aiUsage.count += 1;
+    saveState();
+    const confidence = Number(analysis.confidence || 0);
+    status.textContent = `Label details filled in${confidence ? ` with ${confidence}% confidence` : ''} · ${state.meta.aiUsage.count}/${CLIENT_DAILY_AI_LIMIT} client AI uses today. Review before adding.`;
+  } catch (error) {
+    status.textContent = `${error.message} Review the photo or enter the bottle manually.`;
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function tokens(text) {
@@ -140,6 +263,13 @@ function renderInventory() {
   for (const ingredient of sorted) {
     const item = document.createElement('article');
     item.className = 'item';
+    if (ingredient.photo) {
+      const photo = document.createElement('img');
+      photo.className = 'inventory-photo';
+      photo.src = ingredient.photo;
+      photo.alt = `${ingredient.name} bottle thumbnail`;
+      item.append(photo);
+    }
     const top = document.createElement('div');
     top.className = 'item-top';
     const body = document.createElement('div');
@@ -806,9 +936,10 @@ function validateBackupShape(incoming) {
 
   for (const ingredient of incoming.ingredients) {
     if (!isPlainObject(ingredient) || typeof ingredient.name !== 'string' || !ingredient.name.trim()) throw new Error(invalid);
-    for (const key of ['id', 'category', 'amount', 'notes']) {
+    for (const key of ['id', 'category', 'amount', 'notes', 'photo']) {
       if (ingredient[key] !== undefined && ingredient[key] !== null && typeof ingredient[key] !== 'string') throw new Error(invalid);
     }
+    if (ingredient.photo && (ingredient.photo.length > 180000 || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(ingredient.photo))) throw new Error(invalid);
   }
 
   for (const recipe of incoming.recipes) {
@@ -851,6 +982,10 @@ async function importData(file) {
 function wireEvents() {
   $$('.tab').forEach((button) => button.addEventListener('click', () => switchView(button.dataset.view)));
 
+  $('#bottlePhotoInput').addEventListener('change', (event) => handleBottlePhotoSelection(event.target.files[0]));
+  $('#analyzePhotoBtn').addEventListener('click', analyzeBottlePhoto);
+  $('#clearPhotoBtn').addEventListener('click', () => clearPendingPhoto('Photo cleared. You can enter the bottle manually or choose another photo.'));
+
   $('#ingredientForm').addEventListener('submit', (event) => {
     event.preventDefault();
     const name = $('#ingredientName').value.trim();
@@ -861,19 +996,22 @@ function wireEvents() {
       amount: $('#ingredientAmount').value.trim(),
       notes: $('#ingredientNotes').value.trim()
     };
+    const photo = pendingPhoto && $('#saveBottlePhoto').checked ? pendingPhoto.thumbnailDataUrl : '';
     const existing = state.ingredients.find((entry) => entry.id === editingIngredientId);
     if (existing) {
-      Object.assign(existing, values, { updatedAt: new Date().toISOString() });
+      Object.assign(existing, values, { updatedAt: new Date().toISOString(), ...(photo ? { photo } : {}) });
     } else {
       state.ingredients.push({
         id: uid(),
         ...values,
+        ...(photo ? { photo } : {}),
         createdAt: new Date().toISOString()
       });
     }
     editingIngredientId = null;
     $('#ingredientSubmit').textContent = 'Add ingredient';
     event.target.reset();
+    clearPendingPhoto();
     saveState();
     renderAll();
   });

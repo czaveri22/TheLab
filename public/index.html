@@ -62,6 +62,27 @@
           </div>
         </div>
 
+        <div class="card photo-intake">
+          <div class="section-heading">
+            <h3>Bottle photo intake</h3>
+            <span class="badge">camera</span>
+          </div>
+          <p class="muted small">Take a clear label photo, review the extracted details, then add the bottle. Analyzing a photo sends that image to Gemini; manual entry always works.</p>
+          <label class="file-picker">
+            Take or choose bottle photo
+            <input id="bottlePhotoInput" type="file" accept="image/*" capture="environment">
+          </label>
+          <div id="photoPreviewWrap" class="photo-preview" hidden>
+            <img id="bottlePhotoPreview" alt="Selected bottle label preview">
+          </div>
+          <div class="button-row">
+            <button id="analyzePhotoBtn" class="primary" type="button" disabled>Read label with Gemini</button>
+            <button id="clearPhotoBtn" class="ghost" type="button" disabled>Clear photo</button>
+          </div>
+          <label class="check-row small"><input id="saveBottlePhoto" type="checkbox" checked> Keep a compressed thumbnail with this ingredient</label>
+          <p id="photoStatus" class="muted small"></p>
+        </div>
+
         <form id="ingredientForm" class="card form-grid">
           <input id="ingredientName" required placeholder="Ingredient (e.g. mezcal, amaro, yuzu)" autocomplete="off">
           <div class="two-col">
@@ -167,7 +188,7 @@
 
         <div class="card">
           <h3>Backup & restore</h3>
-          <p class="muted small">Inventory, preferences, recipes, ratings, and notes stay on this device except when you explicitly generate an AI recommendation. Export regularly if you replace your phone or clear Safari data.</p>
+          <p class="muted small">Inventory, bottle thumbnails, preferences, recipes, ratings, and notes stay on this device except when you explicitly generate an AI recommendation or analyze a bottle photo. Export regularly if you replace your phone or clear Safari data.</p>
           <div class="button-row">
             <button id="exportBtn" class="secondary">Export JSON</button>
             <label class="file-button">Import JSON<input id="importInput" type="file" accept="application/json"></label>
