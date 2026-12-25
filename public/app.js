@@ -1507,8 +1507,14 @@ async function generateWithAi() {
   const cacheKey = stableHash(JSON.stringify(payload));
   const cached = state.meta.aiCache[cacheKey];
   if (cached) {
+    const recipe = { ...cached, source: 'ai' };
+    const historyRecord = recordGeneratedCocktail(recipe, brief);
+    if (historyRecord) {
+      if (!trySaveState()) removeHistoryEntry(historyRecord);
+      renderHistory();
+    }
     status.textContent = 'Loaded a cached Gemini recommendation without using the API.';
-    renderRecommendation({ ...cached, source: 'ai' }, output);
+    renderRecommendation(recipe, output);
     return;
   }
 
