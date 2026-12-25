@@ -86,7 +86,10 @@ export class UsageQuota extends DurableObject {
     return row ? Number(row.count) : 0;
   }
 
-  reserve(day, ipKey, perIpLimit, globalLimit) {
+  // The day is read here, not passed in, so a request computed just before midnight
+  // can never delete the new day's counters.
+  reserve(ipKey, perIpLimit, globalLimit) {
+    const day = quotaDate();
     this.sql.exec('DELETE FROM usage WHERE day <> ?', day);
     const globalCount = this.count(day, 'global');
     const ipScope = `ip:${ipKey}`;
@@ -114,13 +117,12 @@ function quotaError(usage) {
 
 async function reserveUsage(context, fingerprint) {
   const { perIpLimit, globalLimit } = dailyLimits(context.env);
-  const date = quotaDate();
   if (!context.env.USAGE_QUOTA) {
     return { allowed: false, status: 503, scope: 'unavailable', limit: globalLimit, message: 'The daily Gemini quota counter is not configured, so AI calls are disabled. Manual inventory entry and the offline lab engine still work.' };
   }
   try {
     const stub = context.env.USAGE_QUOTA.get(context.env.USAGE_QUOTA.idFromName('global'));
-    const result = await stub.reserve(date, await sha256(fingerprint), perIpLimit, globalLimit);
+    const result = await stub.reserve(await sha256(fingerprint), perIpLimit, globalLimit);
     if (result.allowed) return result;
     const label = result.scope === 'ip' ? 'personal' : 'shared';
     return { ...result, status: 429, message: `Daily ${label} Gemini limit reached (${result.limit}/day). It resets at midnight Pacific. Manual inventory entry and the offline lab engine still work.` };
