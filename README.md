@@ -85,9 +85,9 @@ npm run deploy
 
 Wrangler prints the production `https://the-lab.<your-subdomain>.workers.dev` URL. Open that URL in Safari on the iPhone.
 
-### Optional environment variables
+### Worker configuration
 
-Defaults are already conservative, so these are optional:
+The two secrets are required for AI generation; the model and daily limits already have conservative defaults:
 
 ```bash
 npx wrangler secret put GEMINI_API_KEY   # required for AI
