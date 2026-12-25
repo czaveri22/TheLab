@@ -23,6 +23,7 @@ const html = readFileSync('public/index.html', 'utf8');
 const manifest = JSON.parse(readFileSync('public/manifest.webmanifest', 'utf8'));
 const worker = readFileSync('worker.js', 'utf8');
 const client = readFileSync('public/app.js', 'utf8');
+const wrangler = readFileSync('wrangler.toml', 'utf8');
 
 const checks = [
   ['apple touch icon', html.includes('apple-touch-icon')],
@@ -33,6 +34,9 @@ const checks = [
   ['photo intake UI', html.includes('bottlePhotoInput') && html.includes('capture="environment"')],
   ['secure bottle vision endpoint', worker.includes('/api/analyze-bottle') && client.includes('/api/analyze-bottle')],
   ['quota handling', worker.includes('status === 429')],
+  ['hard daily quota counter', worker.includes('class UsageQuota') && wrangler.includes('new_sqlite_classes') && wrangler.includes('USAGE_QUOTA')],
+  ['batch bottle scan UI', html.includes('batchCameraInput') && html.includes('batchReviewList') && client.includes('confirmBatchItem')],
+  ['auto-analyze bottle photo', client.includes('await analyzeBottlePhoto()')],
   ['local fallback engine', client.includes('localRecommendations')],
   ['export support', client.includes('exportData')],
   ['import support', client.includes('importData')],

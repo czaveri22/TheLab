@@ -10,3 +10,17 @@ binding = "ASSETS"
 # Configure secrets with:
 # wrangler secret put GEMINI_API_KEY
 # Never commit .dev.vars or a real API key.
+
+# Hard daily Gemini cap. SQLite-backed Durable Objects are included in the Workers Free plan;
+# on the free plan, exceeding Cloudflare limits returns errors instead of charges.
+[[durable_objects.bindings]]
+name = "USAGE_QUOTA"
+class_name = "UsageQuota"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["UsageQuota"]
+
+[vars]
+DAILY_LIMIT_GLOBAL = "20"
+DAILY_LIMIT_PER_IP = "20"

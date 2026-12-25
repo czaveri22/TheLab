@@ -65,22 +65,49 @@
         <div class="card photo-intake">
           <div class="section-heading">
             <h3>Bottle photo intake</h3>
-            <span class="badge">camera</span>
+            <div class="mode-switch" role="group" aria-label="Photo intake mode">
+              <button id="singleModeBtn" class="mode active" type="button" aria-pressed="true">Single bottle</button>
+              <button id="batchModeBtn" class="mode" type="button" aria-pressed="false">Scan multiple bottles</button>
+            </div>
           </div>
-          <p class="muted small">Take a clear label photo, review the extracted details, then add the bottle. Analyzing a photo sends that image to Gemini; manual entry always works.</p>
-          <label class="file-picker">
-            Take or choose bottle photo
-            <input id="bottlePhotoInput" type="file" accept="image/*" capture="environment">
-          </label>
-          <div id="photoPreviewWrap" class="photo-preview" hidden>
-            <img id="bottlePhotoPreview" alt="Selected bottle label preview">
+
+          <div id="singleIntake">
+            <p class="muted small">Take a clear label photo. It is compressed on this device and read by Gemini right away; review the filled-in details, then add the bottle. Manual entry always works.</p>
+            <label class="file-picker">
+              Take or choose bottle photo
+              <input id="bottlePhotoInput" type="file" accept="image/*" capture="environment">
+            </label>
+            <div id="photoPreviewWrap" class="photo-preview" hidden>
+              <img id="bottlePhotoPreview" alt="Selected bottle label preview">
+            </div>
+            <div class="button-row">
+              <button id="analyzePhotoBtn" class="secondary" type="button" disabled>Read label again</button>
+              <button id="clearPhotoBtn" class="ghost" type="button" disabled>Clear photo</button>
+            </div>
+            <label class="check-row small"><input id="saveBottlePhoto" type="checkbox" checked> Keep a compressed thumbnail (uncheck while editing to remove a saved one)</label>
+            <p id="photoStatus" class="muted small" aria-live="polite"></p>
           </div>
-          <div class="button-row">
-            <button id="analyzePhotoBtn" class="primary" type="button" disabled>Read label with Gemini</button>
-            <button id="clearPhotoBtn" class="ghost" type="button" disabled>Clear photo</button>
+
+          <div id="batchIntake" hidden>
+            <p class="muted small">Photograph bottles one after another. Each photo is compressed on this device and read by Gemini one at a time, counting against the daily free-tier limit. Nothing is added to inventory until you confirm each bottle below.</p>
+            <div class="button-row">
+              <label class="file-picker">
+                Photograph next bottle
+                <input id="batchCameraInput" type="file" accept="image/*" capture="environment">
+              </label>
+              <label class="file-picker">
+                Choose several photos
+                <input id="batchLibraryInput" type="file" accept="image/*" multiple>
+              </label>
+            </div>
+            <label class="check-row small"><input id="batchKeepThumbs" type="checkbox" checked> Keep compressed thumbnails with confirmed bottles</label>
+            <p id="batchStatus" class="muted small" aria-live="polite"></p>
+            <p id="batchSummary" class="small batch-summary"></p>
+            <div id="batchReviewList" class="item-list batch-list"></div>
+            <div class="button-row">
+              <button id="batchDiscardAllBtn" class="ghost" type="button" hidden>Discard all unconfirmed</button>
+            </div>
           </div>
-          <label class="check-row small"><input id="saveBottlePhoto" type="checkbox" checked> Keep a compressed thumbnail (uncheck while editing to remove a saved one)</label>
-          <p id="photoStatus" class="muted small"></p>
         </div>
 
         <form id="ingredientForm" class="card form-grid">

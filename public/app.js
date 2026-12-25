@@ -2,7 +2,11 @@ const STORAGE_KEY = 'thelab-state-v1';
 const ACCESS_TOKEN_KEY = 'thelab-access-token';
 const AI_ENDPOINT = '/api/recommend';
 const VISION_ENDPOINT = '/api/analyze-bottle';
-const CLIENT_DAILY_AI_LIMIT = 8;
+const CLIENT_DAILY_AI_LIMIT = 20;
+const BATCH_STORAGE_KEY = 'thelab-batch-review-v1';
+const BATCH_MAX_ITEMS = 30;
+const LOW_CONFIDENCE = 60;
+const ITEM_ERRORS = new Set(['invalid_image', 'too_large']);
 
 const defaultState = {
   ingredients: [],
@@ -19,7 +23,7 @@ const defaultState = {
   meta: {
     createdAt: new Date().toISOString(),
     lastExport: null,
-    aiUsage: { date: todayKey(), count: 0 },
+    aiUsage: { date: quotaDayKey(), count: 0 },
     aiCache: {}
   }
 };
@@ -28,6 +32,13 @@ let state = loadState();
 let currentRecommendations = [];
 let editingIngredientId = null;
 let pendingPhoto = null;
+let batchItems = [];
+let batchRunning = false;
+// Bumped when the queue halts or the list is discarded, so photos from an in-progress
+// selection are never queued after the stop.
+let batchHaltEpoch = 0;
+let batchDiscardEpoch = 0;
+const batchPayloads = new Map();
 
 function deepClone(value) {
   return typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value));
@@ -39,6 +50,13 @@ const $$ = (selector) => [...document.querySelectorAll(selector)];
 function todayKey() {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+// The Worker's quota resets at midnight Pacific, so the client's AI counter does too.
+function quotaDayKey() {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
 }
 
 function loadState() {
@@ -130,6 +148,88 @@ async function prepareBottlePhoto(file) {
   };
 }
 
+class AnalysisError extends Error {
+  constructor(message, kind) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+function ingredientCategories() {
+  return [...$('#ingredientCategory').options].map((option) => option.value);
+}
+
+function sanitizeAnalysis(analysis = {}) {
+  const category = ingredientCategories().includes(analysis.category) ? analysis.category : '';
+  const confidence = Math.max(0, Math.min(99, Math.round(Number(analysis.confidence) || 0)));
+  return {
+    name: String(analysis.name || '').slice(0, 120),
+    category,
+    amount: String(analysis.amount || '').slice(0, 80),
+    notes: String(analysis.notes || '').slice(0, 500),
+    confidence
+  };
+}
+
+function trySaveState() {
+  try {
+    saveState();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function aiQuotaReason() {
+  resetUsageIfNeeded();
+  if (state.meta.aiUsage.quotaHit) return 'The daily Gemini limit was already reached today; AI calls are paused until midnight Pacific.';
+  if (state.meta.aiUsage.count >= CLIENT_DAILY_AI_LIMIT) return `Local daily AI limit reached (${CLIENT_DAILY_AI_LIMIT}).`;
+  return '';
+}
+
+// One request per photo, never retried. Quota errors pause AI for the rest of the day.
+async function requestBottleAnalysis(photo) {
+  const blocked = aiQuotaReason();
+  if (blocked) throw new AnalysisError(blocked, 'quota');
+
+  let response;
+  try {
+    response = await fetch(VISION_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Lab-Access-Token': accessToken()
+      },
+      body: JSON.stringify({ image: photo.base64, mimeType: photo.mimeType })
+    });
+  } catch {
+    throw new AnalysisError('The bottle-analysis proxy is unreachable (offline?).', 'fatal');
+  }
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const message = result.message || 'The bottle-analysis proxy is unavailable.';
+    if (response.status === 429 || result.error === 'quota') {
+      state.meta.aiUsage.quotaHit = true;
+      trySaveState();
+      throw new AnalysisError(message, 'quota');
+    }
+    throw new AnalysisError(message, ITEM_ERRORS.has(result.error) ? 'item' : 'fatal');
+  }
+  if (!result.cached) {
+    state.meta.aiUsage.count += 1;
+    trySaveState();
+  }
+  return { analysis: sanitizeAnalysis(result.analysis), cached: Boolean(result.cached) };
+}
+
+function setSinglePhotoLoading(loading) {
+  $('#photoPreviewWrap').classList.toggle('is-loading', loading);
+  $('.photo-intake').setAttribute('aria-busy', String(loading));
+  $('#analyzePhotoBtn').disabled = loading || !pendingPhoto;
+  $('#analyzePhotoBtn').textContent = loading ? 'Reading label…' : 'Read label again';
+  $('#ingredientSubmit').disabled = loading;
+}
+
 function clearPendingPhoto(message = '') {
   pendingPhoto = null;
   const input = $('#bottlePhotoInput');
@@ -138,7 +238,7 @@ function clearPendingPhoto(message = '') {
   input.value = '';
   preview.removeAttribute('src');
   previewWrap.hidden = true;
-  $('#analyzePhotoBtn').disabled = true;
+  setSinglePhotoLoading(false);
   $('#clearPhotoBtn').disabled = true;
   $('#photoStatus').textContent = message;
 }
@@ -148,58 +248,360 @@ async function handleBottlePhotoSelection(file) {
   if (!file) return;
   $('#photoStatus').textContent = 'Compressing photo on this device…';
   try {
-    pendingPhoto = await prepareBottlePhoto(file);
-    $('#bottlePhotoPreview').src = pendingPhoto.analysisDataUrl;
+    const photo = await prepareBottlePhoto(file);
+    pendingPhoto = photo;
+    $('#bottlePhotoPreview').src = photo.analysisDataUrl;
     $('#photoPreviewWrap').hidden = false;
     $('#analyzePhotoBtn').disabled = false;
     $('#clearPhotoBtn').disabled = false;
-    $('#photoStatus').textContent = 'Photo ready. Read the label with Gemini or enter the bottle manually.';
+    if (editingIngredientId) {
+      $('#photoStatus').textContent = 'Photo ready. Save to attach the thumbnail, or tap Read label again to refill the fields with Gemini.';
+      return;
+    }
+    await analyzeBottlePhoto();
   } catch (error) {
     clearPendingPhoto(error.message);
   }
 }
 
 async function analyzeBottlePhoto() {
-  if (!pendingPhoto) return;
+  const photo = pendingPhoto;
+  if (!photo) return;
   const status = $('#photoStatus');
-  const button = $('#analyzePhotoBtn');
-  resetUsageIfNeeded();
-
-  if (state.meta.aiUsage.count >= CLIENT_DAILY_AI_LIMIT) {
-    status.textContent = `Local daily AI limit reached (${CLIENT_DAILY_AI_LIMIT}). Enter this bottle manually or try again tomorrow.`;
-    return;
-  }
+  const isCurrent = () => pendingPhoto === photo;
 
   status.textContent = 'Reading the label through the secure Cloudflare proxy…';
-  button.disabled = true;
+  setSinglePhotoLoading(true);
   try {
-    const response = await fetch(VISION_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Lab-Access-Token': accessToken()
-      },
-      body: JSON.stringify({ image: pendingPhoto.base64, mimeType: pendingPhoto.mimeType })
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.message || 'The bottle-analysis proxy is unavailable.');
-
-    const analysis = result.analysis || {};
-    const categories = [...$('#ingredientCategory').options].map((option) => option.value);
-    if (analysis.name) $('#ingredientName').value = String(analysis.name).slice(0, 120);
-    if (categories.includes(analysis.category)) $('#ingredientCategory').value = analysis.category;
-    if (analysis.amount) $('#ingredientAmount').value = String(analysis.amount).slice(0, 80);
-    if (analysis.notes) $('#ingredientNotes').value = String(analysis.notes).slice(0, 500);
-
-    state.meta.aiUsage.count += 1;
-    saveState();
-    const confidence = Number(analysis.confidence || 0);
-    status.textContent = `Label details filled in${confidence ? ` with ${confidence}% confidence` : ''} · ${state.meta.aiUsage.count}/${CLIENT_DAILY_AI_LIMIT} client AI uses today. Review before adding.`;
+    const { analysis, cached } = await requestBottleAnalysis(photo);
+    if (!isCurrent()) return;
+    if (analysis.name) $('#ingredientName').value = analysis.name;
+    if (analysis.category) $('#ingredientCategory').value = analysis.category;
+    if (analysis.amount) $('#ingredientAmount').value = analysis.amount;
+    if (analysis.notes) $('#ingredientNotes').value = analysis.notes;
+    const confidence = analysis.confidence;
+    const lowConfidence = confidence && confidence < LOW_CONFIDENCE ? ' Low confidence: check every field.' : '';
+    status.textContent = `Label details filled in${confidence ? ` with ${confidence}% confidence` : ''}${cached ? ' (cached, no quota used)' : ''} · ${state.meta.aiUsage.count}/${CLIENT_DAILY_AI_LIMIT} client AI uses today. Review before adding.${lowConfidence}`;
   } catch (error) {
-    status.textContent = `${error.message} Review the photo or enter the bottle manually.`;
+    if (!isCurrent()) return;
+    status.textContent = error.kind === 'quota'
+      ? `${error.message} Enter this bottle manually.`
+      : `${error.message} Review the photo or enter the bottle manually.`;
   } finally {
-    button.disabled = false;
+    if (isCurrent()) setSinglePhotoLoading(false);
   }
+}
+
+function setIntakeMode(mode) {
+  const batch = mode === 'batch';
+  $('#singleIntake').hidden = batch;
+  $('#batchIntake').hidden = !batch;
+  $('#singleModeBtn').classList.toggle('active', !batch);
+  $('#batchModeBtn').classList.toggle('active', batch);
+  $('#singleModeBtn').setAttribute('aria-pressed', String(!batch));
+  $('#batchModeBtn').setAttribute('aria-pressed', String(batch));
+}
+
+const BATCH_BUSY = new Set(['compressing', 'queued', 'analyzing']);
+const BATCH_FIELDS = ['id', 'status', 'name', 'category', 'amount', 'notes', 'confidence', 'thumbnail', 'message'];
+
+function loadBatchItems() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(BATCH_STORAGE_KEY) || '[]');
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item) => item && typeof item.id === 'string').map((item) => {
+      const restored = Object.fromEntries(BATCH_FIELDS.map((key) => [key, item[key] ?? '']));
+      if (typeof restored.thumbnail !== 'string' || !/^data:image\/jpeg;base64,/.test(restored.thumbnail)) restored.thumbnail = '';
+      if (BATCH_BUSY.has(restored.status)) {
+        restored.status = 'manual';
+        restored.message = 'Not analyzed before the app closed. Enter the details manually.';
+      }
+      return restored;
+    });
+  } catch {
+    return [];
+  }
+}
+
+function persistBatch() {
+  try {
+    const drafts = batchItems.map((item) => Object.fromEntries(BATCH_FIELDS.map((key) => [key, item[key]])));
+    if (drafts.length) localStorage.setItem(BATCH_STORAGE_KEY, JSON.stringify(drafts));
+    else localStorage.removeItem(BATCH_STORAGE_KEY);
+  } catch {
+    $('#batchStatus').textContent = 'Device storage is full, so the review list is only kept until the app closes. Confirm or discard bottles soon.';
+  }
+}
+
+function newBatchItem() {
+  return { id: uid(), status: 'compressing', name: '', category: 'base spirit', amount: '', notes: '', confidence: 0, thumbnail: '', message: '' };
+}
+
+function markBatchManual(item, message) {
+  item.status = 'manual';
+  item.message = message;
+  batchPayloads.delete(item.id);
+}
+
+async function enqueueBatchFiles(fileList) {
+  const files = [...(fileList || [])];
+  if (!files.length) return;
+  const haltEpoch = batchHaltEpoch;
+  const discardEpoch = batchDiscardEpoch;
+  for (const file of files) {
+    if (batchDiscardEpoch !== discardEpoch) break;
+    if (batchItems.length >= BATCH_MAX_ITEMS) {
+      $('#batchStatus').textContent = `The review list holds up to ${BATCH_MAX_ITEMS} bottles. Confirm or discard some before scanning more.`;
+      break;
+    }
+    const item = newBatchItem();
+    batchItems.push(item);
+    renderBatchItem(item);
+    try {
+      const photo = await prepareBottlePhoto(file);
+      if (!batchItems.includes(item)) continue;
+      item.thumbnail = photo.thumbnailDataUrl;
+      if (batchHaltEpoch !== haltEpoch) {
+        markBatchManual(item, 'Not analyzed: the scan queue stopped. Enter the details manually.');
+      } else if (aiQuotaReason()) {
+        markBatchManual(item, `${aiQuotaReason()} Enter the details manually.`);
+      } else {
+        batchPayloads.set(item.id, { base64: photo.base64, mimeType: photo.mimeType });
+        item.status = 'queued';
+      }
+    } catch (error) {
+      markBatchManual(item, `${error.message} Enter the details manually or discard.`);
+    }
+    persistBatch();
+    renderBatchItem(item);
+    processBatchQueue();
+  }
+}
+
+function haltBatch(reason) {
+  batchHaltEpoch += 1;
+  const remaining = batchItems.filter((item) => BATCH_BUSY.has(item.status));
+  remaining.forEach((item) => {
+    markBatchManual(item, 'Not analyzed: the scan queue stopped. Enter the details manually.');
+    renderBatchItem(item);
+  });
+  const analyzed = batchItems.filter((item) => item.status === 'ready').length;
+  const manual = batchItems.filter((item) => item.status === 'manual').length;
+  $('#batchStatus').textContent = `${reason} Scan queue stopped without retrying. ${analyzed} analyzed bottle${analyzed === 1 ? ' is' : 's are'} kept below for review; ${manual} need${manual === 1 ? 's' : ''} manual entry.`;
+}
+
+async function processBatchQueue() {
+  if (batchRunning) return;
+  batchRunning = true;
+  try {
+    let item;
+    while ((item = batchItems.find((entry) => entry.status === 'queued'))) {
+      const payload = batchPayloads.get(item.id);
+      if (!payload) {
+        markBatchManual(item, 'Photo is no longer available. Enter the details manually.');
+        renderBatchItem(item);
+        continue;
+      }
+      item.status = 'analyzing';
+      renderBatchItem(item);
+      renderBatchSummary();
+      try {
+        const { analysis, cached } = await requestBottleAnalysis(payload);
+        Object.assign(item, {
+          status: 'ready',
+          name: analysis.name || item.name,
+          category: analysis.category || item.category,
+          amount: analysis.amount || item.amount,
+          notes: analysis.notes || item.notes,
+          confidence: analysis.confidence,
+          message: cached ? 'Read from cache (no quota used).' : ''
+        });
+        if (!item.name) item.message = 'Gemini could not read a name. Fill it in before confirming.';
+      } catch (error) {
+        if (error.kind === 'item') {
+          markBatchManual(item, `${error.message} Enter the details manually or discard.`);
+        } else {
+          markBatchManual(item, `${error.message} Enter the details manually.`);
+          haltBatch(error.message);
+        }
+      } finally {
+        batchPayloads.delete(item.id);
+        if (batchItems.includes(item)) {
+          persistBatch();
+          renderBatchItem(item);
+        }
+      }
+    }
+  } finally {
+    batchRunning = false;
+    renderBatchSummary();
+  }
+}
+
+function discardBatchItem(item) {
+  batchItems = batchItems.filter((entry) => entry !== item);
+  batchPayloads.delete(item.id);
+  document.querySelector(`[data-batch-id="${item.id}"]`)?.remove();
+  persistBatch();
+  renderBatchSummary();
+}
+
+function confirmBatchItem(item) {
+  const name = item.name.trim();
+  if (!name) {
+    item.message = 'Add a name before confirming.';
+    renderBatchItem(item);
+    document.querySelector(`[data-batch-id="${item.id}"] .batch-name`)?.focus();
+    return;
+  }
+  const keepThumb = $('#batchKeepThumbs').checked && item.thumbnail;
+  const ingredient = {
+    id: uid(),
+    name,
+    category: ingredientCategories().includes(item.category) ? item.category : 'other',
+    amount: item.amount.trim(),
+    notes: item.notes.trim(),
+    ...(keepThumb ? { photo: item.thumbnail } : {}),
+    createdAt: new Date().toISOString()
+  };
+  state.ingredients.push(ingredient);
+  if (!trySaveState()) {
+    state.ingredients = state.ingredients.filter((entry) => entry !== ingredient);
+    item.message = 'Device storage is full. Uncheck "Keep compressed thumbnails" or export and clear old data, then confirm again.';
+    renderBatchItem(item);
+    return;
+  }
+  discardBatchItem(item);
+  $('#batchStatus').textContent = `Added ${name} to inventory.`;
+  renderAll();
+}
+
+function batchStatusText(item) {
+  switch (item.status) {
+    case 'compressing': return 'Compressing on this device…';
+    case 'queued': return 'Queued for label reading';
+    case 'analyzing': return 'Reading label with Gemini…';
+    case 'ready': return item.confidence ? `Read by Gemini · ${item.confidence}% confidence` : 'Read by Gemini';
+    default: return 'Manual entry';
+  }
+}
+
+function renderBatchItem(item) {
+  const list = $('#batchReviewList');
+  const existing = list.querySelector(`[data-batch-id="${item.id}"]`);
+  if (!batchItems.includes(item)) {
+    existing?.remove();
+    return;
+  }
+  const busy = BATCH_BUSY.has(item.status);
+  const element = document.createElement('article');
+  element.className = `item batch-item status-${item.status}`;
+  element.dataset.batchId = item.id;
+
+  const top = document.createElement('div');
+  top.className = 'batch-top';
+  if (item.thumbnail) {
+    const thumb = document.createElement('img');
+    thumb.className = 'inventory-photo';
+    thumb.src = item.thumbnail;
+    thumb.alt = 'Scanned bottle thumbnail';
+    top.append(thumb);
+  }
+  const statusWrap = document.createElement('div');
+  const badge = document.createElement('span');
+  const low = item.status === 'ready' && item.confidence && item.confidence < LOW_CONFIDENCE;
+  badge.className = `badge${item.status === 'manual' || low ? ' warn' : ''}${busy ? ' loading' : ''}`;
+  badge.textContent = batchStatusText(item);
+  statusWrap.append(badge);
+  const notes = [low ? 'Low confidence: check every field.' : '', item.message].filter(Boolean).join(' ');
+  if (notes) {
+    const message = document.createElement('p');
+    message.className = 'muted small';
+    message.textContent = notes;
+    statusWrap.append(message);
+  }
+  top.append(statusWrap);
+
+  const fields = document.createElement('div');
+  fields.className = 'form-grid batch-fields';
+  const name = document.createElement('input');
+  name.className = 'batch-name';
+  name.placeholder = 'Bottle name';
+  name.setAttribute('aria-label', 'Bottle name');
+  const category = $('#ingredientCategory').cloneNode(true);
+  category.removeAttribute('id');
+  category.setAttribute('aria-label', 'Category');
+  const amount = document.createElement('input');
+  amount.placeholder = 'Amount (optional)';
+  amount.setAttribute('aria-label', 'Amount');
+  const notesInput = document.createElement('textarea');
+  notesInput.rows = 2;
+  notesInput.placeholder = 'Notes';
+  notesInput.setAttribute('aria-label', 'Notes');
+  const row = document.createElement('div');
+  row.className = 'two-col';
+  row.append(category, amount);
+  fields.append(name, row, notesInput);
+
+  const bindings = [[name, 'name'], [category, 'category'], [amount, 'amount'], [notesInput, 'notes']];
+  const actions = document.createElement('div');
+  actions.className = 'button-row';
+  const confirm = document.createElement('button');
+  confirm.type = 'button';
+  confirm.className = 'primary';
+  confirm.textContent = 'Confirm & add';
+  const discard = document.createElement('button');
+  discard.type = 'button';
+  discard.className = 'ghost';
+  discard.textContent = 'Discard';
+  for (const [input, key] of bindings) {
+    input.value = item[key] || '';
+    input.disabled = busy;
+    input.addEventListener('input', () => {
+      item[key] = input.value;
+      confirm.disabled = busy || !item.name.trim();
+      persistBatch();
+    });
+  }
+  confirm.disabled = busy || !item.name.trim();
+  confirm.addEventListener('click', () => confirmBatchItem(item));
+  discard.addEventListener('click', () => discardBatchItem(item));
+  actions.append(confirm, discard);
+
+  element.append(top, fields, actions);
+  if (existing) existing.replaceWith(element);
+  else list.append(element);
+  renderBatchSummary();
+}
+
+function renderBatch() {
+  $('#batchReviewList').innerHTML = '';
+  batchItems.forEach(renderBatchItem);
+  renderBatchSummary();
+}
+
+function renderBatchSummary() {
+  const count = (status) => batchItems.filter((item) => item.status === status).length;
+  const busy = batchItems.filter((item) => BATCH_BUSY.has(item.status)).length;
+  const parts = [
+    count('ready') && `${count('ready')} ready to confirm`,
+    busy && `${busy} in queue`,
+    count('manual') && `${count('manual')} need manual entry`
+  ].filter(Boolean);
+  $('#batchSummary').textContent = parts.length ? parts.join(' · ') : 'No bottles waiting for review.';
+  $('#batchDiscardAllBtn').hidden = !batchItems.length;
+  $('#batchModeBtn').textContent = batchItems.length ? `Scan multiple bottles (${batchItems.length})` : 'Scan multiple bottles';
+}
+
+function discardAllBatchItems() {
+  if (!batchItems.length) return;
+  if (!window.confirm(`Discard ${batchItems.length} unconfirmed bottle${batchItems.length === 1 ? '' : 's'}? Nothing will be added to inventory.`)) return;
+  batchDiscardEpoch += 1;
+  batchItems = [];
+  batchPayloads.clear();
+  persistBatch();
+  renderBatch();
+  $('#batchStatus').textContent = 'Review list cleared.';
 }
 
 function tokens(text) {
@@ -839,7 +1241,7 @@ function buildAiPayload(brief) {
 }
 
 function resetUsageIfNeeded() {
-  if (state.meta.aiUsage.date !== todayKey()) state.meta.aiUsage = { date: todayKey(), count: 0 };
+  if (state.meta.aiUsage.date !== quotaDayKey()) state.meta.aiUsage = { date: quotaDayKey(), count: 0 };
 }
 
 async function generateWithAi() {
@@ -848,8 +1250,9 @@ async function generateWithAi() {
   const brief = $('#brief').value.trim();
   resetUsageIfNeeded();
 
-  if (state.meta.aiUsage.count >= CLIENT_DAILY_AI_LIMIT) {
-    status.textContent = `Local daily AI limit reached (${CLIENT_DAILY_AI_LIMIT}). Using the offline engine instead.`;
+  const blocked = aiQuotaReason();
+  if (blocked) {
+    status.textContent = `${blocked} Using the offline engine instead.`;
     localRecommendations(brief, 3).forEach((rec) => renderRecommendation(rec, output));
     $('#aiModeBadge').textContent = 'local fallback';
     $('#aiModeBadge').className = 'badge warn';
@@ -878,7 +1281,11 @@ async function generateWithAi() {
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const quota = response.status === 429;
+      const quota = response.status === 429 || result.error === 'quota';
+      if (quota) {
+        state.meta.aiUsage.quotaHit = true;
+        trySaveState();
+      }
       throw new Error(result.message || (quota ? 'Gemini free-tier quota is exhausted for now.' : 'The AI proxy is unavailable.'));
     }
     const recipe = normalizeRecipe(result.recommendation || result);
@@ -985,6 +1392,14 @@ function wireEvents() {
   $$('.tab').forEach((button) => button.addEventListener('click', () => switchView(button.dataset.view)));
 
   $('#bottlePhotoInput').addEventListener('change', (event) => handleBottlePhotoSelection(event.target.files[0]));
+  $('#singleModeBtn').addEventListener('click', () => setIntakeMode('single'));
+  $('#batchModeBtn').addEventListener('click', () => setIntakeMode('batch'));
+  ['#batchCameraInput', '#batchLibraryInput'].forEach((selector) => $(selector).addEventListener('change', (event) => {
+    const files = [...event.target.files];
+    event.target.value = '';
+    enqueueBatchFiles(files);
+  }));
+  $('#batchDiscardAllBtn').addEventListener('click', discardAllBatchItems);
   $('#analyzePhotoBtn').addEventListener('click', analyzeBottlePhoto);
   $('#clearPhotoBtn').addEventListener('click', () => clearPendingPhoto('Photo cleared. You can enter the bottle manually or choose another photo.'));
 
@@ -1093,5 +1508,11 @@ async function registerServiceWorker() {
 
 wireEvents();
 renderAll();
+batchItems = loadBatchItems();
+renderBatch();
+if (batchItems.length) {
+  setIntakeMode('batch');
+  $('#batchStatus').textContent = 'Unconfirmed bottles from your last scan are waiting for review.';
+}
 updateConnection();
 registerServiceWorker();
