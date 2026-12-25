@@ -829,7 +829,14 @@ function renderInventory() {
     return;
   }
 
-  const sorted = [...state.ingredients].sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
+  const query = normalize($('#inventorySearch')?.value || '');
+  const sorted = [...state.ingredients]
+    .filter((ingredient) => !query || normalize(`${ingredient.name} ${ingredient.category} ${ingredient.amount || ''} ${ingredient.notes || ''}`).includes(query))
+    .sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
+  if (!sorted.length) {
+    list.innerHTML = '<div class="empty">No inventory items match this search.</div>';
+    return;
+  }
   for (const ingredient of sorted) {
     const item = document.createElement('article');
     item.className = 'item';
@@ -1206,10 +1213,12 @@ function normalizeRecipe(recipe) {
   };
 }
 
-function renderRecommendation(recipeInput, container) {
+function renderRecommendation(recipeInput, container, options = {}) {
   const recipe = normalizeRecipe(recipeInput);
   currentRecommendations.push(recipe);
   const node = $('#recommendationTemplate').content.firstElementChild.cloneNode(true);
+  const more = node.querySelector('.rec-more');
+  if (more) more.open = !options.compact;
   node.querySelector('.rec-name').textContent = recipe.name;
   node.querySelector('.rec-tagline').textContent = recipe.tagline;
   const score = node.querySelector('.rec-score');
@@ -1700,6 +1709,8 @@ async function importData(file) {
 
 function wireEvents() {
   $$('.tab').forEach((button) => button.addEventListener('click', () => switchView(button.dataset.view)));
+  $$('[data-action-view]').forEach((button) => button.addEventListener('click', () => switchView(button.dataset.actionView)));
+  $('#inventorySearch')?.addEventListener('input', renderInventory);
 
   $('#historySearch').addEventListener('input', renderHistory);
   $$('[data-history-filter]').forEach((button) => button.addEventListener('click', () => {

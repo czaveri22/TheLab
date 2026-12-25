@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#07110f">
+  <meta name="theme-color" content="#26342b">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -38,10 +38,25 @@
             <h2 id="home-title">Build something no menu has.</h2>
             <p class="muted">A private lab notebook for your bottles, palate, ratings, and original drink ideas.</p>
           </div>
-          <button id="quickLocalBtn" class="primary">Concoct locally</button>
+          <button id="quickLocalBtn" class="primary">Concoct tonight</button>
         </div>
 
-        <div class="stats-grid">
+        <div class="action-grid" aria-label="Quick actions">
+          <button class="action-card featured" type="button" data-action-view="inventory">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3h4v4l2 3v10H8V10l2-3V3Z"/><path d="M8 13h8"/></svg>
+            <span><strong>Scan bottles</strong><small>Build your cabinet</small></span>
+          </button>
+          <button class="action-card" type="button" data-action-view="lab">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6"/><path d="M10 3v5l-5 9a2.4 2.4 0 0 0 2 3h10a2.4 2.4 0 0 0 2-3l-5-9V3"/></svg>
+            <span><strong>Concoct</strong><small>Create drinks</small></span>
+          </button>
+          <button class="action-card" type="button" data-action-view="recipes">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3.5 2"/></svg>
+            <span><strong>History</strong><small>Review activity</small></span>
+          </button>
+        </div>
+
+        <div class="stats-grid compact">
           <div class="stat card"><span id="ingredientCount">0</span><small>ingredients</small></div>
           <div class="stat card"><span id="recipeCount">0</span><small>recipes</small></div>
           <div class="stat card"><span id="ratingCount">0</span><small>ratings</small></div>
@@ -49,7 +64,10 @@
 
         <div class="card">
           <div class="section-heading">
-            <h3>Suggested directions</h3>
+            <div>
+              <p class="eyebrow">Suggested directions</p>
+              <h3>Recommended now</h3>
+            </div>
             <button id="refreshLocalBtn" class="ghost">Refresh</button>
           </div>
           <div id="homeSuggestions" class="recommendation-list"></div>
@@ -65,6 +83,11 @@
         </div>
 
         <div class="card photo-intake">
+          <div class="step-flow" aria-label="Bottle intake steps">
+            <span class="step"><strong>1</strong> Photograph</span>
+            <span class="step"><strong>2</strong> Review</span>
+            <span class="step"><strong>3</strong> Confirm</span>
+          </div>
           <div class="section-heading">
             <h3>Bottle photo intake</h3>
             <div class="mode-switch" role="group" aria-label="Photo intake mode">
@@ -74,7 +97,7 @@
           </div>
 
           <div id="singleIntake">
-            <p class="muted small">Take a clear label photo. It is compressed on this device and read by Gemini right away; review the filled-in details, then add the bottle. Manual entry always works.</p>
+            <p class="muted small">Take a clear label photo. Gemini reads it through the secure proxy; review the details, then confirm. Manual entry always works.</p>
             <label class="file-picker">
               Take or choose bottle photo
               <input id="bottlePhotoInput" type="file" accept="image/*" capture="environment">
@@ -91,7 +114,7 @@
           </div>
 
           <div id="batchIntake" hidden>
-            <p class="muted small">Photograph bottles one after another. Each photo is compressed on this device and read by Gemini one at a time, counting against the daily free-tier limit. Nothing is added to inventory until you confirm each bottle below.</p>
+            <p class="muted small">Photograph bottles one after another. Gemini reads each one against the daily free-tier limit; confirm each detected bottle below. Nothing is added automatically.</p>
             <div class="button-row">
               <label class="file-picker">
                 Photograph next bottle
@@ -133,6 +156,9 @@
           <button id="ingredientSubmit" class="primary" type="submit">Add ingredient</button>
         </form>
 
+        <div class="list-toolbar">
+          <input id="inventorySearch" type="search" placeholder="Search inventory…" autocomplete="off" aria-label="Search inventory">
+        </div>
         <div id="inventoryList" class="item-list"></div>
       </section>
 
@@ -253,11 +279,11 @@
     </main>
 
     <nav class="tabbar" aria-label="Primary">
-      <button class="tab active" data-view="home">Home</button>
-      <button class="tab" data-view="inventory">Inventory</button>
-      <button class="tab" data-view="lab">Lab</button>
-      <button class="tab" data-view="recipes">History</button>
-      <button class="tab" data-view="settings">Settings</button>
+      <button class="tab active" data-view="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 4l8 7.5"/><path d="M6.5 10v9h11v-9"/></svg><span>Home</span></button>
+      <button class="tab" data-view="inventory"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3h4v4l2 3v10H8V10l2-3V3Z"/><path d="M8 13h8"/></svg><span>Inventory</span></button>
+      <button class="tab" data-view="lab"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6"/><path d="M10 3v5l-5 9a2.4 2.4 0 0 0 2 3h10a2.4 2.4 0 0 0 2-3l-5-9V3"/></svg><span>Lab</span></button>
+      <button class="tab" data-view="recipes"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3.5 2"/></svg><span>History</span></button>
+      <button class="tab" data-view="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg><span>Settings</span></button>
     </nav>
   </div>
 
@@ -271,7 +297,10 @@
         <span class="rec-score badge"></span>
       </div>
       <div class="rec-ingredients"></div>
-      <div class="rec-details"></div>
+      <details class="rec-more">
+        <summary>Method & flavor logic</summary>
+        <div class="rec-details"></div>
+      </details>
       <div class="button-row">
         <button class="secondary save-recipe">Save to notebook</button>
         <button class="ghost copy-recipe">Copy</button>
