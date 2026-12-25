@@ -14,7 +14,7 @@ iPhone Safari / Home Screen PWA
         ├── GEMINI_API_KEY stored only as a server-side Worker secret
         ├── daily proxy usage limits
         ├── seven-day recommendation cache
-        └── Google Gemini API, configurable free-tier-eligible model
+        └── Google Gemini Interactions API, configurable free-tier-eligible model
 ```
 
 This uses **Cloudflare Workers static assets**, which is a genuinely free hosting option and the current Cloudflare-recommended model for new full-stack apps. It is simpler than a separate Pages project plus Pages Function: one Worker serves both the app shell and `/api/recommend` from the same HTTPS origin.
