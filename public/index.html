@@ -28,6 +28,8 @@
       <div id="connectionBadge" class="badge">offline-ready</div>
     </header>
 
+    <div id="storageWarning" class="storage-warning" hidden>Device storage is full. New experiments, history, and inventory edits cannot be saved until you export a backup and remove old bottle photos or other large data.</div>
+
     <main>
       <section id="view-home" class="view active" aria-labelledby="home-title">
         <div class="hero card">
@@ -49,8 +51,8 @@
             <span><strong>Concoct</strong><small>Create drinks</small></span>
           </button>
           <button class="action-card" type="button" data-action-view="recipes">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16H6V4Z"/><path d="M9 8h6M9 12h6M9 16h4"/></svg>
-            <span><strong>Notebook</strong><small>Review results</small></span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3.5 2"/></svg>
+            <span><strong>History</strong><small>Review activity</small></span>
           </button>
         </div>
 
@@ -186,8 +188,23 @@
         <div class="section-heading">
           <div>
             <p class="eyebrow">Lab notebook</p>
-            <h2 id="recipes-title">Recipes, ratings & notes</h2>
+            <h2 id="recipes-title">History, recipes & notes</h2>
           </div>
+        </div>
+
+        <div class="card history-browser">
+          <div class="section-heading">
+            <h3>Activity history</h3>
+            <span id="historyCount" class="badge">0 events</span>
+          </div>
+          <p class="muted small">A local chronological record of cocktails you generate or save, ratings, tasting-note updates, and inventory additions, edits, and removals.</p>
+          <input id="historySearch" type="search" placeholder="Search cocktails, bottles, ingredients, notes…" autocomplete="off">
+          <div class="mode-switch history-filters" role="group" aria-label="History filter">
+            <button class="mode active" type="button" data-history-filter="all" aria-pressed="true">All</button>
+            <button class="mode" type="button" data-history-filter="cocktail" aria-pressed="false">Cocktails</button>
+            <button class="mode" type="button" data-history-filter="inventory" aria-pressed="false">Inventory</button>
+          </div>
+          <div id="historyTimeline" class="item-list history-list"></div>
         </div>
 
         <div class="card">
@@ -241,9 +258,10 @@
 
         <div class="card">
           <h3>Backup & restore</h3>
-          <p class="muted small">Inventory, bottle thumbnails, preferences, recipes, ratings, and notes stay on this device except when you explicitly generate an AI recommendation or analyze a bottle photo. Export regularly if you replace your phone or clear Safari data.</p>
+          <p class="muted small">Inventory, bottle thumbnails, preferences, recipes, ratings, notes, and activity history stay on this device except when you explicitly generate an AI recommendation or analyze a bottle photo. Export regularly if you replace your phone or clear Safari data.</p>
           <div class="button-row">
             <button id="exportBtn" class="secondary">Export JSON</button>
+            <button id="exportHistoryBtn" class="ghost" type="button">Export readable history</button>
             <label class="file-button">Import JSON<input id="importInput" type="file" accept="application/json"></label>
           </div>
           <p id="backupStatus" class="small muted"></p>
@@ -264,7 +282,7 @@
       <button class="tab active" data-view="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 4l8 7.5"/><path d="M6.5 10v9h11v-9"/></svg><span>Home</span></button>
       <button class="tab" data-view="inventory"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3h4v4l2 3v10H8V10l2-3V3Z"/><path d="M8 13h8"/></svg><span>Inventory</span></button>
       <button class="tab" data-view="lab"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6"/><path d="M10 3v5l-5 9a2.4 2.4 0 0 0 2 3h10a2.4 2.4 0 0 0 2-3l-5-9V3"/></svg><span>Lab</span></button>
-      <button class="tab" data-view="recipes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16H6V4Z"/><path d="M9 8h6M9 12h6M9 16h4"/></svg><span>Notebook</span></button>
+      <button class="tab" data-view="recipes"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3.5 2"/></svg><span>History</span></button>
       <button class="tab" data-view="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg><span>Settings</span></button>
     </nav>
   </div>
