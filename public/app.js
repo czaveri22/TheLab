@@ -101,7 +101,7 @@ function historyEntry(type, title, detail = '', data = {}, at = new Date().toISO
   };
 }
 
-const historyEvictions = new WeakMap();
+let historyEvictions = new WeakMap();
 
 function addHistory(type, title, detail = '', data = {}) {
   if (!Array.isArray(state.history)) state.history = [];
@@ -170,6 +170,7 @@ function saveState() {
   const storageWarning = $('#storageWarning');
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    historyEvictions = new WeakMap();
     if (storageWarning) storageWarning.hidden = true;
   } catch (error) {
     if (storageWarning) storageWarning.hidden = false;
