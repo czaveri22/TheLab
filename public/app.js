@@ -599,7 +599,8 @@ function renderRecipes() {
       star.addEventListener('click', () => {
         recipe.rating = value;
         saveState();
-        renderAll();
+        renderStats();
+        [...stars.children].forEach((button, index) => button.classList.toggle('active', index < value));
       });
       stars.append(star);
     }
