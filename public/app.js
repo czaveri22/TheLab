@@ -223,8 +223,18 @@ function ingredientMemory() {
   return memory;
 }
 
+function candidateServedParts(candidate) {
+  const parts = {
+    sour: [candidate.base, candidate.modifier, candidate.acid, candidate.sweetener, candidate.accent, candidate.bitters],
+    stirred: [candidate.base, candidate.modifier, candidate.sweetener, candidate.accent, candidate.bitters],
+    spritz: [candidate.base, candidate.modifier, candidate.acid, candidate.accent, candidate.topper, candidate.bitters]
+  }[candidate.style] || [];
+  if (candidate.style === 'stirred' && Number(state.preferences.sweetness || 3) < 4) return parts.filter((part, index) => index !== 2 && Boolean(part));
+  return parts.filter(Boolean);
+}
+
 function preferenceScore(candidate, brief = '') {
-  const text = normalize(`${candidate.base} ${candidate.modifier} ${candidate.accent} ${candidate.sweetener} ${candidate.acid} ${candidate.bitters}`);
+  const text = normalize(candidateServedParts(candidate).join(' '));
   const words = tokens(`${text} ${brief}`);
   const memory = ingredientMemory();
   let score = 50 + Number(state.preferences.adventure || 3) * 4;
