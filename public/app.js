@@ -307,6 +307,7 @@ function editIngredient(id) {
   if (!ingredient) return;
   editingIngredientId = id;
   clearPendingPhoto();
+  $('#saveBottlePhoto').checked = true;
   $('#ingredientName').value = ingredient.name;
   $('#ingredientCategory').value = ingredient.category;
   $('#ingredientAmount').value = ingredient.amount || '';
@@ -1026,6 +1027,7 @@ function wireEvents() {
     editingIngredientId = null;
     $('#ingredientSubmit').textContent = 'Add ingredient';
     event.target.reset();
+    $('#saveBottlePhoto').checked = true;
     clearPendingPhoto();
     renderAll();
   });
