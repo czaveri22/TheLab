@@ -233,16 +233,38 @@ function candidateServedParts(candidate) {
   return parts.filter(Boolean);
 }
 
+function briefIntentTokens(brief) {
+  const words = normalize(brief).split(/[^a-z0-9]+/).filter(Boolean);
+  const negators = new Set(['avoid', 'avoiding', 'without', 'no', 'not', 'skip', 'skipping', 'minus', 'hate', 'hates', 'dislike', 'dislikes']);
+  const positive = [];
+  const negative = new Set();
+
+  for (let index = 0; index < words.length; index++) {
+    const word = words[index];
+    if (negators.has(word)) {
+      if (words[index + 1]) {
+        negative.add(words[index + 1]);
+        index += 1;
+      }
+      continue;
+    }
+    if (word.length > 2 && !negative.has(word)) positive.push(word);
+  }
+  return { positive, negative: [...negative] };
+}
+
 function preferenceScore(candidate, brief = '') {
   const text = normalize(candidateServedParts(candidate).join(' '));
-  const words = tokens(`${text} ${brief}`);
+  const words = tokens(text);
   const memory = ingredientMemory();
+  const briefIntent = briefIntentTokens(brief);
   let score = 50 + Number(state.preferences.adventure || 3) * 4;
 
   for (const word of words) score += memory.get(word) || 0;
   for (const like of tokens(state.preferences.likes)) if (text.includes(like)) score += 10;
   for (const dislike of tokens(state.preferences.dislikes)) if (text.includes(dislike)) score -= 32;
-  for (const word of tokens(brief)) if (text.includes(word)) score += 8;
+  for (const word of briefIntent.positive) if (text.includes(word)) score += 8;
+  for (const word of briefIntent.negative) if (text.includes(word)) score -= 45;
 
   if (state.preferences.strength === 'low' && candidate.style === 'spritz') score += 14;
   if (state.preferences.strength === 'strong' && candidate.style === 'stirred') score += 14;
