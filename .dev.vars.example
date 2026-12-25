@@ -1,0 +1,5 @@
+GEMINI_API_KEY=replace-with-your-free-google-ai-studio-key
+ACCESS_TOKEN=replace-with-a-long-random-local-access-token
+GEMINI_MODEL=gemini-3.5-flash-lite
+DAILY_LIMIT_PER_IP=12
+DAILY_LIMIT_GLOBAL=100

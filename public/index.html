@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07110f">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="THE LAB">
+  <title>THE LAB — Personal Cocktail Atelier</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="assets/icons/icon-192.png">
+  <link rel="apple-touch-startup-image" href="assets/splash/splash-1170x2532.png" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3)">
+  <link rel="apple-touch-startup-image" href="assets/splash/splash-1179x2556.png" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3)">
+  <link rel="apple-touch-startup-image" href="assets/splash/splash-1290x2796.png" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3)">
+  <link rel="apple-touch-startup-image" href="assets/splash/splash-1284x2778.png" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3)">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Personal cocktail atelier</p>
+        <h1>THE LAB</h1>
+      </div>
+      <div id="connectionBadge" class="badge">offline-ready</div>
+    </header>
+
+    <main>
+      <section id="view-home" class="view active" aria-labelledby="home-title">
+        <div class="hero card">
+          <div>
+            <p class="eyebrow">Tonight’s experiment</p>
+            <h2 id="home-title">Build something no menu has.</h2>
+            <p class="muted">A private lab notebook for your bottles, palate, ratings, and original drink ideas.</p>
+          </div>
+          <button id="quickLocalBtn" class="primary">Concoct locally</button>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat card"><span id="ingredientCount">0</span><small>ingredients</small></div>
+          <div class="stat card"><span id="recipeCount">0</span><small>recipes</small></div>
+          <div class="stat card"><span id="ratingCount">0</span><small>ratings</small></div>
+        </div>
+
+        <div class="card">
+          <div class="section-heading">
+            <h3>Suggested directions</h3>
+            <button id="refreshLocalBtn" class="ghost">Refresh</button>
+          </div>
+          <div id="homeSuggestions" class="recommendation-list"></div>
+        </div>
+      </section>
+
+      <section id="view-inventory" class="view" aria-labelledby="inventory-title">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Bar cabinet</p>
+            <h2 id="inventory-title">Inventory</h2>
+          </div>
+        </div>
+
+        <div class="card photo-intake">
+          <div class="section-heading">
+            <h3>Bottle photo intake</h3>
+            <span class="badge">camera</span>
+          </div>
+          <p class="muted small">Take a clear label photo, review the extracted details, then add the bottle. Analyzing a photo sends that image to Gemini; manual entry always works.</p>
+          <label class="file-picker">
+            Take or choose bottle photo
+            <input id="bottlePhotoInput" type="file" accept="image/*" capture="environment">
+          </label>
+          <div id="photoPreviewWrap" class="photo-preview" hidden>
+            <img id="bottlePhotoPreview" alt="Selected bottle label preview">
+          </div>
+          <div class="button-row">
+            <button id="analyzePhotoBtn" class="primary" type="button" disabled>Read label with Gemini</button>
+            <button id="clearPhotoBtn" class="ghost" type="button" disabled>Clear photo</button>
+          </div>
+          <label class="check-row small"><input id="saveBottlePhoto" type="checkbox" checked> Keep a compressed thumbnail (uncheck while editing to remove a saved one)</label>
+          <p id="photoStatus" class="muted small"></p>
+        </div>
+
+        <form id="ingredientForm" class="card form-grid">
+          <input id="ingredientName" required placeholder="Ingredient (e.g. mezcal, amaro, yuzu)" autocomplete="off">
+          <div class="two-col">
+            <select id="ingredientCategory">
+              <option value="base spirit">Base spirit</option>
+              <option value="liqueur">Liqueur</option>
+              <option value="fortified wine">Fortified wine</option>
+              <option value="bitter">Bitter / amaro</option>
+              <option value="citrus">Citrus</option>
+              <option value="sweetener">Sweetener</option>
+              <option value="produce">Produce / herb</option>
+              <option value="soda">Soda / topper</option>
+              <option value="bitters">Bitters</option>
+              <option value="other">Other</option>
+            </select>
+            <input id="ingredientAmount" placeholder="Amount (optional)">
+          </div>
+          <textarea id="ingredientNotes" rows="2" placeholder="Notes: flavor, brand, sweetness, dilution, freshness…"></textarea>
+          <button id="ingredientSubmit" class="primary" type="submit">Add ingredient</button>
+        </form>
+
+        <div id="inventoryList" class="item-list"></div>
+      </section>
+
+      <section id="view-lab" class="view" aria-labelledby="lab-title">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">AI bartender</p>
+            <h2 id="lab-title">The Lab</h2>
+          </div>
+          <span id="aiModeBadge" class="badge">hybrid</span>
+        </div>
+
+        <div class="card">
+          <label for="brief">Experiment brief</label>
+          <textarea id="brief" rows="4" placeholder="Example: Something smoky, bright, and low-ABV for a rainy night. Use citrus if possible, avoid egg white."></textarea>
+          <div class="button-row">
+            <button id="aiGenerateBtn" class="primary">Generate with Gemini</button>
+            <button id="localGenerateBtn" class="secondary">Generate locally</button>
+          </div>
+          <p id="aiStatus" class="muted small">Gemini is optional. The local engine always works offline.</p>
+        </div>
+
+        <div id="labOutput" class="recommendation-list"></div>
+      </section>
+
+      <section id="view-recipes" class="view" aria-labelledby="recipes-title">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Lab notebook</p>
+            <h2 id="recipes-title">Recipes, ratings & notes</h2>
+          </div>
+        </div>
+
+        <div class="card">
+          <label for="experimentNotes">Experimental notes</label>
+          <textarea id="experimentNotes" rows="5" placeholder="Infusions, batching tests, dilution observations, garnish trials, ideas to revisit…"></textarea>
+          <button id="saveNotesBtn" class="secondary">Save notes</button>
+        </div>
+
+        <div id="recipeList" class="item-list"></div>
+      </section>
+
+      <section id="view-settings" class="view" aria-labelledby="settings-title">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Calibration</p>
+            <h2 id="settings-title">Preferences & data</h2>
+          </div>
+        </div>
+
+        <form id="preferencesForm" class="card preferences">
+          <label>Preferred strength
+            <select id="prefStrength">
+              <option value="low">Low ABV</option>
+              <option value="balanced" selected>Balanced</option>
+              <option value="strong">Spirit-forward</option>
+            </select>
+          </label>
+          <label>Sweetness <span id="sweetnessValue">3</span>
+            <input id="prefSweetness" type="range" min="1" max="5" value="3">
+          </label>
+          <label>Bitterness <span id="bitternessValue">3</span>
+            <input id="prefBitterness" type="range" min="1" max="5" value="3">
+          </label>
+          <label>Adventure <span id="adventureValue">4</span>
+            <input id="prefAdventure" type="range" min="1" max="5" value="4">
+          </label>
+          <input id="prefLikes" placeholder="Favorite flavors: smoke, herbs, tropical…">
+          <input id="prefDislikes" placeholder="Avoid: egg white, banana, heavy cream…">
+          <button class="primary" type="submit">Save preferences</button>
+        </form>
+
+        <div class="card">
+          <h3>Private AI access</h3>
+          <p class="muted small">Paste the same random access token configured as the Worker's ACCESS_TOKEN secret. It is stored only on this device and is excluded from backups.</p>
+          <input id="accessToken" type="password" autocomplete="off" placeholder="Worker access token">
+          <div class="button-row">
+            <button id="saveAccessToken" class="secondary" type="button">Save access token</button>
+          </div>
+          <p id="accessTokenStatus" class="small muted"></p>
+        </div>
+
+        <div class="card">
+          <h3>Backup & restore</h3>
+          <p class="muted small">Inventory, bottle thumbnails, preferences, recipes, ratings, and notes stay on this device except when you explicitly generate an AI recommendation or analyze a bottle photo. Export regularly if you replace your phone or clear Safari data.</p>
+          <div class="button-row">
+            <button id="exportBtn" class="secondary">Export JSON</button>
+            <label class="file-button">Import JSON<input id="importInput" type="file" accept="application/json"></label>
+          </div>
+          <p id="backupStatus" class="small muted"></p>
+        </div>
+
+        <div class="card">
+          <h3>iPhone installation</h3>
+          <ol class="install-list">
+            <li>Open the deployed HTTPS URL in Safari.</li>
+            <li>Tap Share → <strong>Add to Home Screen</strong>.</li>
+            <li>Launch from the icon for standalone full-screen mode.</li>
+          </ol>
+        </div>
+      </section>
+    </main>
+
+    <nav class="tabbar" aria-label="Primary">
+      <button class="tab active" data-view="home">Home</button>
+      <button class="tab" data-view="inventory">Inventory</button>
+      <button class="tab" data-view="lab">Lab</button>
+      <button class="tab" data-view="recipes">Notebook</button>
+      <button class="tab" data-view="settings">Settings</button>
+    </nav>
+  </div>
+
+  <template id="recommendationTemplate">
+    <article class="recommendation card">
+      <div class="rec-header">
+        <div>
+          <h3 class="rec-name"></h3>
+          <p class="rec-tagline muted"></p>
+        </div>
+        <span class="rec-score badge"></span>
+      </div>
+      <div class="rec-ingredients"></div>
+      <div class="rec-details"></div>
+      <div class="button-row">
+        <button class="secondary save-recipe">Save to notebook</button>
+        <button class="ghost copy-recipe">Copy</button>
+      </div>
+    </article>
+  </template>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
