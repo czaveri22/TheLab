@@ -101,7 +101,7 @@ function historyEntry(type, title, detail = '', data = {}, at = new Date().toISO
   };
 }
 
-const historyEvictions = new WeakMap();
+let historyEvictions = new WeakMap();
 
 function addHistory(type, title, detail = '', data = {}) {
   if (!Array.isArray(state.history)) state.history = [];
@@ -170,6 +170,7 @@ function saveState() {
   const storageWarning = $('#storageWarning');
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    historyEvictions = new WeakMap();
     if (storageWarning) storageWarning.hidden = true;
   } catch (error) {
     if (storageWarning) storageWarning.hidden = false;
@@ -1507,8 +1508,14 @@ async function generateWithAi() {
   const cacheKey = stableHash(JSON.stringify(payload));
   const cached = state.meta.aiCache[cacheKey];
   if (cached) {
+    const recipe = { ...cached, source: 'ai' };
+    const historyRecord = recordGeneratedCocktail(recipe, brief);
+    if (historyRecord) {
+      if (!trySaveState()) removeHistoryEntry(historyRecord);
+      renderHistory();
+    }
     status.textContent = 'Loaded a cached Gemini recommendation without using the API.';
-    renderRecommendation({ ...cached, source: 'ai' }, output);
+    renderRecommendation(recipe, output);
     return;
   }
 
