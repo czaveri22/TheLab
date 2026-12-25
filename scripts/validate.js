@@ -29,6 +29,7 @@ const checks = [
   ['standalone display', manifest.display === 'standalone'],
   ['service worker registration', client.includes('serviceWorker')],
   ['server-side Gemini secret', worker.includes('context.env.GEMINI_API_KEY')],
+  ['private AI access token', worker.includes('env.ACCESS_TOKEN') && client.includes('X-Lab-Access-Token')],
   ['quota handling', worker.includes('status === 429')],
   ['local fallback engine', client.includes('localRecommendations')],
   ['export support', client.includes('exportData')],

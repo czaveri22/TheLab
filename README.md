@@ -11,7 +11,7 @@ iPhone Safari / Home Screen PWA
     ├── service worker app-shell cache for offline use
     ├── localStorage for inventory, recipes, ratings, notes, and preferences
     └── POST /api/recommend
-        ├── GEMINI_API_KEY stored only as a server-side Worker secret
+        ├── GEMINI_API_KEY and ACCESS_TOKEN stored only as server-side Worker secrets
         ├── daily proxy usage limits
         ├── seven-day recommendation cache
         └── Google Gemini Interactions API, configurable free-tier-eligible model
@@ -65,13 +65,17 @@ No paid subscription, paid database, or paid API plan is required.
    npm run deploy
    ```
 
-6. Store the Gemini key as a server-side secret:
+6. Store the Gemini key and a random private access token as server-side secrets:
 
    ```bash
    npx wrangler secret put GEMINI_API_KEY
+   openssl rand -hex 24   # generate a token; save the output for your phone
+   npx wrangler secret put ACCESS_TOKEN
    ```
 
-   Paste the key at the prompt. Never commit it or put it in frontend code. `wrangler secret put` creates and deploys a new Worker version containing the secret binding.
+   Paste each secret at its prompt. Never commit either value or put the Gemini key in frontend code. `wrangler secret put` creates and deploys a new Worker version containing the secret binding.
+
+7. Open the deployed URL on your iPhone, go to Settings → **Private AI access**, paste the random `ACCESS_TOKEN` value, and tap **Save access token**. The token is stored only in that device's local storage and is excluded from JSON backups.
 
 ### Publish or update
 
@@ -87,6 +91,7 @@ Defaults are already conservative, so these are optional:
 
 ```bash
 npx wrangler secret put GEMINI_API_KEY   # required for AI
+npx wrangler secret put ACCESS_TOKEN     # required for AI proxy access
 ```
 
 Non-secret variables can be added under `[vars]` in `wrangler.toml` if desired:
@@ -109,7 +114,7 @@ cp .dev.vars.example .dev.vars
 npm run dev
 ```
 
-Then open the printed local URL. Without `.dev.vars`, the UI still works but AI generation falls back to the offline engine.
+Then open the printed local URL and save the same local `ACCESS_TOKEN` in Settings. Without `.dev.vars`, the UI still works but AI generation falls back to the offline engine.
 
 ## iPhone installation
 
@@ -135,8 +140,10 @@ Use **Import JSON** on the same or another device to replace local state with a 
 
 ## Security and quota behavior
 
-- The Gemini key is read only from `env.GEMINI_API_KEY` inside the Cloudflare Worker.
-- The key is never shipped in HTML, JavaScript, the manifest, or the service worker.
+- The Gemini key and access token are read only from `env.GEMINI_API_KEY` and `env.ACCESS_TOKEN` inside the Cloudflare Worker.
+- `POST /api/recommend` requires the private bearer-style access token before it can consume Gemini quota.
+- The Gemini key is never shipped in HTML, JavaScript, the manifest, or the service worker; the access token is entered per device and excluded from backups.
+- Gemini requests use the Interactions API with `store: false` and prefix caching disabled so notebook payloads are not retained for server-side conversation state.
 - Gemini quota errors return HTTP 429 with a readable message.
 - AI failures automatically fall back to deterministic local formulation.
 - Repeated identical prompts can be served from Cloudflare's cache and the client-side cache instead of calling Gemini again.

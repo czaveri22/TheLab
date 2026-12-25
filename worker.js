@@ -18,6 +18,20 @@ async function sha256(text) {
   return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+function constantTimeEqual(left, right) {
+  if (left.length !== right.length) return false;
+  let difference = 0;
+  for (let index = 0; index < left.length; index++) difference |= left.charCodeAt(index) ^ right.charCodeAt(index);
+  return difference === 0;
+}
+
+async function accessTokenStatus(request, env) {
+  if (!env.ACCESS_TOKEN) return 'missing_secret';
+  const supplied = request.headers.get('x-lab-access-token') || '';
+  const [expectedHash, suppliedHash] = await Promise.all([sha256(env.ACCESS_TOKEN), sha256(supplied)]);
+  return constantTimeEqual(expectedHash, suppliedHash) ? 'allowed' : 'denied';
+}
+
 function quotaDate() {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/Los_Angeles',
@@ -218,6 +232,13 @@ async function callGemini(payload, env) {
 }
 
 export async function onRequestPost(context) {
+  const access = await accessTokenStatus(context.request, context.env);
+  if (access === 'missing_secret') {
+    return json({ error: 'missing_access_secret', message: 'ACCESS_TOKEN is not configured in the Cloudflare Worker. The offline lab engine still works.' }, 503);
+  }
+  if (access === 'denied') {
+    return json({ error: 'unauthorized', message: 'The access token is missing or incorrect. Check Settings; the offline lab engine still works.' }, 401);
+  }
   if (!context.env.GEMINI_API_KEY) {
     return json({ error: 'missing_secret', message: 'GEMINI_API_KEY is not configured in the Cloudflare Worker. The offline lab engine still works.' }, 503);
   }

@@ -1,4 +1,5 @@
 const STORAGE_KEY = 'thelab-state-v1';
+const ACCESS_TOKEN_KEY = 'thelab-access-token';
 const AI_ENDPOINT = '/api/recommend';
 const CLIENT_DAILY_AI_LIMIT = 8;
 
@@ -70,6 +71,10 @@ function uid() {
 
 function normalize(text) {
   return String(text || '').toLowerCase().trim();
+}
+
+function accessToken() {
+  return localStorage.getItem(ACCESS_TOKEN_KEY) || '';
 }
 
 function tokens(text) {
@@ -693,7 +698,10 @@ async function generateWithAi() {
   try {
     const response = await fetch(AI_ENDPOINT, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Lab-Access-Token': accessToken()
+      },
       body: JSON.stringify(payload)
     });
     const result = await response.json().catch(() => ({}));
@@ -827,6 +835,18 @@ function wireEvents() {
   $('#aiGenerateBtn').addEventListener('click', generateWithAi);
   $('#exportBtn').addEventListener('click', exportData);
   $('#importInput').addEventListener('change', (event) => importData(event.target.files[0]));
+
+  const accessInput = $('#accessToken');
+  const accessStatus = $('#accessTokenStatus');
+  accessInput.value = accessToken();
+  accessStatus.textContent = accessToken() ? 'Access token saved on this device.' : 'No access token saved; AI requests will fall back locally.';
+  $('#saveAccessToken').addEventListener('click', () => {
+    const value = accessInput.value.trim();
+    if (value) localStorage.setItem(ACCESS_TOKEN_KEY, value);
+    else localStorage.removeItem(ACCESS_TOKEN_KEY);
+    accessInput.value = value;
+    accessStatus.textContent = value ? 'Access token saved on this device.' : 'Access token removed; AI requests will fall back locally.';
+  });
 
   window.addEventListener('online', updateConnection);
   window.addEventListener('offline', updateConnection);

@@ -156,6 +156,16 @@
         </form>
 
         <div class="card">
+          <h3>Private AI access</h3>
+          <p class="muted small">Paste the same random access token configured as the Worker's ACCESS_TOKEN secret. It is stored only on this device and is excluded from backups.</p>
+          <input id="accessToken" type="password" autocomplete="off" placeholder="Worker access token">
+          <div class="button-row">
+            <button id="saveAccessToken" class="secondary" type="button">Save access token</button>
+          </div>
+          <p id="accessTokenStatus" class="small muted"></p>
+        </div>
+
+        <div class="card">
           <h3>Backup & restore</h3>
           <p class="muted small">Data stays on this device. Export regularly if you replace your phone or clear Safari data.</p>
           <div class="button-row">
