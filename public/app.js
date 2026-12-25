@@ -756,16 +756,52 @@ function exportData() {
   renderAll();
 }
 
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validateBackupShape(incoming) {
+  const invalid = 'This file does not look like a valid THE LAB backup.';
+  if (!isPlainObject(incoming) || !Array.isArray(incoming.ingredients) || !Array.isArray(incoming.recipes)) throw new Error(invalid);
+  if (incoming.preferences !== undefined && !isPlainObject(incoming.preferences)) throw new Error(invalid);
+  if (incoming.experimentNotes !== undefined && typeof incoming.experimentNotes !== 'string') throw new Error(invalid);
+
+  for (const ingredient of incoming.ingredients) {
+    if (!isPlainObject(ingredient) || typeof ingredient.name !== 'string' || !ingredient.name.trim()) throw new Error(invalid);
+    for (const key of ['id', 'category', 'amount', 'notes']) {
+      if (ingredient[key] !== undefined && ingredient[key] !== null && typeof ingredient[key] !== 'string') throw new Error(invalid);
+    }
+  }
+
+  for (const recipe of incoming.recipes) {
+    if (!isPlainObject(recipe) || typeof recipe.name !== 'string' || !recipe.name.trim()) throw new Error(invalid);
+    if (!Array.isArray(recipe.ingredients) || !Array.isArray(recipe.instructions)) throw new Error(invalid);
+    if (recipe.instructions.some((step) => typeof step !== 'string')) throw new Error(invalid);
+    for (const ingredient of recipe.ingredients) {
+      if (typeof ingredient === 'string') continue;
+      if (!isPlainObject(ingredient) || typeof (ingredient.item || ingredient.name) !== 'string') throw new Error(invalid);
+      if (ingredient.amount !== undefined && ingredient.amount !== null && typeof ingredient.amount !== 'string') throw new Error(invalid);
+    }
+  }
+}
+
 async function importData(file) {
   if (!file) return;
   if (!window.confirm('Importing a backup will replace the data currently stored on this device. Continue?')) return;
   try {
     const parsed = JSON.parse(await file.text());
     const incoming = parsed.state || parsed;
-    if (!incoming || !Array.isArray(incoming.ingredients) || !Array.isArray(incoming.recipes)) {
-      throw new Error('This file does not look like a THE LAB backup.');
-    }
-    state = mergeState(deepClone(defaultState), incoming);
+    validateBackupShape(incoming);
+    const merged = mergeState(deepClone(defaultState), incoming);
+    merged.ingredients = merged.ingredients.map((ingredient) => ({
+      ...ingredient,
+      id: ingredient.id || uid(),
+      category: ingredient.category || 'other',
+      amount: ingredient.amount || '',
+      notes: ingredient.notes || ''
+    }));
+    merged.recipes = merged.recipes.map(normalizeRecipe);
+    state = merged;
     saveState();
     renderAll();
     $('#backupStatus').textContent = 'Backup imported successfully.';
