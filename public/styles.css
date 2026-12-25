@@ -299,6 +299,35 @@ button:disabled { cursor: not-allowed; opacity: 0.48; }
   background: rgba(0, 0, 0, 0.22);
 }
 
+.history-browser .section-heading { margin-top: 0; }
+.history-browser input[type="search"] { margin-bottom: 10px; }
+.history-filters { width: fit-content; margin-bottom: 12px; }
+.history-list { margin-top: 10px; }
+.history-item { position: relative; overflow: hidden; }
+.history-item::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 4px;
+  background: var(--green);
+  opacity: 0.75;
+}
+.history-item.inventory-kind::before { background: var(--gold); }
+.history-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.history-time {
+  color: var(--muted);
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-size: 0.74rem;
+  white-space: nowrap;
+}
+.history-detail { color: var(--muted); overflow-wrap: anywhere; }
+.history-empty { margin-top: 10px; }
+
 .item-list, .recommendation-list { display: grid; gap: 12px; }
 .item {
   padding: 15px;

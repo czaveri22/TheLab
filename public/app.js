@@ -6,6 +6,7 @@ const CLIENT_DAILY_AI_LIMIT = 20;
 const BATCH_STORAGE_KEY = 'thelab-batch-review-v1';
 const BATCH_MAX_ITEMS = 30;
 const LOW_CONFIDENCE = 60;
+const HISTORY_LIMIT = 500;
 const ITEM_ERRORS = new Set(['invalid_image', 'too_large']);
 
 const defaultState = {
@@ -19,6 +20,7 @@ const defaultState = {
     dislikes: ''
   },
   recipes: [],
+  history: [],
   experimentNotes: '',
   meta: {
     createdAt: new Date().toISOString(),
@@ -38,6 +40,7 @@ let batchRunning = false;
 // selection are never queued after the stop.
 let batchHaltEpoch = 0;
 let batchDiscardEpoch = 0;
+let historyFilter = 'all';
 const batchPayloads = new Map();
 
 function deepClone(value) {
@@ -81,6 +84,79 @@ function mergeState(base, incoming) {
     }
   }
   return base;
+}
+
+function historyTimestampSort(left, right) {
+  return (Date.parse(right.at) || 0) - (Date.parse(left.at) || 0);
+}
+
+function historyEntry(type, title, detail = '', data = {}, at = new Date().toISOString()) {
+  return {
+    id: uid(),
+    type: String(type || 'note').slice(0, 50),
+    title: String(title || 'Untitled event').slice(0, 140),
+    detail: String(detail || '').slice(0, 300),
+    data: deepClone(data),
+    at
+  };
+}
+
+function addHistory(type, title, detail = '', data = {}) {
+  if (!Array.isArray(state.history)) state.history = [];
+  const entry = historyEntry(type, title, detail, data);
+  state.history.unshift(entry);
+  if (state.history.length > HISTORY_LIMIT) state.history.length = HISTORY_LIMIT;
+  return entry;
+}
+
+function removeHistoryEntry(entry) {
+  if (!entry) return;
+  state.history = state.history.filter((candidate) => candidate !== entry && candidate.id !== entry.id);
+}
+
+function inventoryHistoryDetail(ingredient) {
+  return [ingredient.category || 'other', ingredient.amount, ingredient.notes].filter(Boolean).join(' · ').slice(0, 260);
+}
+
+function inventoryChangeDetail(before, after) {
+  const labels = { name: 'name', category: 'category', amount: 'amount', notes: 'notes' };
+  const changes = [];
+  for (const [key, label] of Object.entries(labels)) {
+    const oldValue = String(before?.[key] || '');
+    const newValue = String(after?.[key] || '');
+    if (oldValue !== newValue) changes.push(`${label}: ${oldValue || 'empty'} → ${newValue || 'empty'}`);
+  }
+  return (changes.join(' · ') || 'Details saved').slice(0, 280);
+}
+
+function ensureHistorySeeded() {
+  if (state.meta?.historySeeded) return false;
+  if (!Array.isArray(state.history)) state.history = [];
+  if (!state.history.length) {
+    const fallbackAt = state.meta?.createdAt || new Date().toISOString();
+    const entries = [];
+    for (const ingredient of state.ingredients) {
+      entries.push(historyEntry(
+        'inventory-added',
+        `Added ${ingredient.name}`,
+        inventoryHistoryDetail(ingredient),
+        { ingredientId: ingredient.id },
+        ingredient.createdAt || fallbackAt
+      ));
+    }
+    for (const recipe of state.recipes) {
+      entries.push(historyEntry(
+        'cocktail-saved',
+        `Saved ${recipe.name}`,
+        recipe.tagline || recipe.ingredients?.map(ingredientText).join(' · ') || '',
+        { recipeId: recipe.id, ingredients: (recipe.ingredients || []).map(ingredientText) },
+        recipe.createdAt || fallbackAt
+      ));
+    }
+    state.history = entries.sort(historyTimestampSort).slice(0, HISTORY_LIMIT);
+  }
+  if (state.meta) state.meta.historySeeded = true;
+  return true;
 }
 
 function saveState() {
@@ -465,7 +541,9 @@ function confirmBatchItem(item) {
     createdAt: new Date().toISOString()
   };
   state.ingredients.push(ingredient);
+  const historyRecord = addHistory('inventory-added', `Added ${name}`, inventoryHistoryDetail(ingredient), { ingredientId: ingredient.id, source: 'batch scan' });
   if (!trySaveState()) {
+    removeHistoryEntry(historyRecord);
     state.ingredients = state.ingredients.filter((entry) => entry !== ingredient);
     item.message = 'Device storage is full. Uncheck "Keep compressed thumbnails" or export and clear old data, then confirm again.';
     renderBatchItem(item);
@@ -613,6 +691,11 @@ function formatDate(value) {
   return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(value));
 }
 
+function formatDateTime(value) {
+  if (!value) return '';
+  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(value));
+}
+
 function setStatus(message, tone = '') {
   const badge = $('#connectionBadge');
   badge.textContent = message;
@@ -640,6 +723,7 @@ function ingredientLabel(ingredient) {
 function renderAll() {
   renderStats();
   renderInventory();
+  renderHistory();
   renderRecipes();
   renderPreferences();
   renderHomeSuggestions();
@@ -651,6 +735,79 @@ function renderStats() {
   $('#ingredientCount').textContent = state.ingredients.length;
   $('#recipeCount').textContent = state.recipes.length;
   $('#ratingCount').textContent = state.recipes.filter((recipe) => Number(recipe.rating) > 0).length;
+}
+
+function historyGroup(type) {
+  return String(type || '').startsWith('inventory') ? 'inventory' : 'cocktail';
+}
+
+function historySearchText(entry) {
+  return normalize([
+    entry.type,
+    entry.title,
+    entry.detail,
+    ...(Array.isArray(entry.data?.ingredients) ? entry.data.ingredients : []),
+    entry.data?.notes || ''
+  ].join(' '));
+}
+
+function renderHistory() {
+  const list = $('#historyTimeline');
+  const count = $('#historyCount');
+  list.innerHTML = '';
+  const query = normalize($('#historySearch').value);
+  const entries = [...(Array.isArray(state.history) ? state.history : [])]
+    .sort(historyTimestampSort)
+    .filter((entry) => historyFilter === 'all' || historyGroup(entry.type) === historyFilter)
+    .filter((entry) => !query || historySearchText(entry).includes(query));
+
+  count.textContent = `${entries.length} event${entries.length === 1 ? '' : 's'}`;
+  if (!entries.length) {
+    list.innerHTML = `<div class="empty history-empty">${query || historyFilter !== 'all' ? 'No matching history yet.' : 'History will appear here as you scan bottles, generate cocktails, save recipes, and rate experiments.'}</div>`;
+    return;
+  }
+
+  for (const entry of entries.slice(0, 100)) {
+    const group = historyGroup(entry.type);
+    const item = document.createElement('article');
+    item.className = `item history-item ${group}-kind`;
+    const top = document.createElement('div');
+    top.className = 'history-top';
+    const body = document.createElement('div');
+    const title = document.createElement('h3');
+    title.textContent = entry.title;
+    const type = document.createElement('div');
+    type.className = 'item-meta';
+    type.textContent = entry.type.replace(/-/g, ' ');
+    body.append(title, type);
+    const time = document.createElement('span');
+    time.className = 'history-time';
+    time.textContent = formatDateTime(entry.at);
+    top.append(body, time);
+    item.append(top);
+
+    if (entry.detail) {
+      const detail = document.createElement('p');
+      detail.className = 'history-detail small';
+      detail.textContent = entry.detail;
+      item.append(detail);
+    }
+    const ingredients = Array.isArray(entry.data?.ingredients) ? entry.data.ingredients.filter(Boolean) : [];
+    if (ingredients.length) {
+      const ingredientLine = document.createElement('p');
+      ingredientLine.className = 'muted small';
+      ingredientLine.textContent = `Ingredients: ${ingredients.join(' · ')}`;
+      item.append(ingredientLine);
+    }
+    list.append(item);
+  }
+
+  if (entries.length > 100) {
+    const more = document.createElement('p');
+    more.className = 'muted small history-empty';
+    more.textContent = `Showing the 100 newest matching events. Search or filter to narrow ${entries.length - 100} older events.`;
+    list.append(more);
+  }
 }
 
 function renderInventory() {
@@ -720,8 +877,17 @@ function editIngredient(id) {
 }
 
 function removeIngredient(id, rerender = true) {
-  state.ingredients = state.ingredients.filter((entry) => entry.id !== id);
-  saveState();
+  const index = state.ingredients.findIndex((entry) => entry.id === id);
+  if (index < 0) return;
+  const [removed] = state.ingredients.splice(index, 1);
+  const historyRecord = addHistory('inventory-removed', `Removed ${removed.name}`, inventoryHistoryDetail(removed), { ingredientId: removed.id });
+  try {
+    saveState();
+  } catch (error) {
+    removeHistoryEntry(historyRecord);
+    state.ingredients.splice(index, 0, removed);
+    throw error;
+  }
   if (rerender) renderAll();
 }
 
@@ -1117,6 +1283,10 @@ function saveRecipe(recipeInput) {
   recipe.id = uid();
   recipe.createdAt = new Date().toISOString();
   state.recipes.unshift(recipe);
+  addHistory('cocktail-saved', `Saved ${recipe.name}`, recipe.tagline || 'Saved to the notebook', {
+    recipeId: recipe.id,
+    ingredients: recipe.ingredients.map(ingredientText)
+  });
   saveState();
   renderAll();
 }
@@ -1145,8 +1315,20 @@ function renderRecipes() {
     remove.className = 'ghost';
     remove.textContent = 'Remove';
     remove.addEventListener('click', () => {
-      state.recipes = state.recipes.filter((entry) => entry.id !== recipe.id);
-      saveState();
+      const index = state.recipes.findIndex((entry) => entry.id === recipe.id);
+      if (index < 0) return;
+      const [removed] = state.recipes.splice(index, 1);
+      const historyRecord = addHistory('cocktail-removed', `Removed ${removed.name}`, 'Removed from the notebook; this event remains in history.', {
+        recipeId: removed.id,
+        ingredients: removed.ingredients.map(ingredientText)
+      });
+      try {
+        saveState();
+      } catch (error) {
+        removeHistoryEntry(historyRecord);
+        state.recipes.splice(index, 0, removed);
+        throw error;
+      }
       renderAll();
     });
     top.append(body, remove);
@@ -1169,8 +1351,14 @@ function renderRecipes() {
       star.setAttribute('aria-label', `Rate ${value} stars`);
       star.addEventListener('click', () => {
         recipe.rating = value;
+        addHistory('cocktail-rated', `Rated ${recipe.name} ${value}/5`, recipe.notes ? `Tasting note: ${recipe.notes.slice(0, 140)}` : '', {
+          recipeId: recipe.id,
+          rating: value,
+          ingredients: recipe.ingredients.map(ingredientText)
+        });
         saveState();
         renderStats();
+        renderHistory();
         [...stars.children].forEach((button, index) => button.classList.toggle('active', index < value));
       });
       stars.append(star);
@@ -1193,6 +1381,11 @@ function renderRecipes() {
     saveNote.textContent = 'Save note';
     saveNote.addEventListener('click', () => {
       recipe.notes = note.value;
+      addHistory('cocktail-note', `Updated notes for ${recipe.name}`, note.value.trim().slice(0, 220) || 'Tasting note cleared', {
+        recipeId: recipe.id,
+        notes: note.value.slice(0, 300),
+        ingredients: recipe.ingredients.map(ingredientText)
+      });
       saveState();
       renderAll();
     });
@@ -1224,6 +1417,43 @@ function stableHash(text) {
   return (hash >>> 0).toString(36);
 }
 
+function generatedCocktailFingerprint(recipe, brief) {
+  return stableHash(JSON.stringify({
+    name: normalize(recipe.name),
+    ingredients: (recipe.ingredients || []).map((ingredient) => normalize(ingredientText(ingredient))),
+    brief: normalize(brief)
+  }));
+}
+
+function recordGeneratedCocktail(recipe, brief = '') {
+  if (!recipe || !Array.isArray(recipe.ingredients) || !recipe.ingredients.length) return false;
+  const fingerprint = generatedCocktailFingerprint(recipe, brief);
+  const duplicate = (state.history || []).some((entry) => entry.type === 'cocktail-generated' && entry.data?.fingerprint === fingerprint);
+  if (duplicate) return false;
+  const source = recipe.source === 'ai' ? 'Gemini' : 'Local engine';
+  const context = [recipe.tagline, brief ? `Brief: ${brief.slice(0, 160)}` : ''].filter(Boolean).join(' · ');
+  addHistory('cocktail-generated', `Generated ${recipe.name}`, context || `${source} experiment`, {
+    fingerprint,
+    source: recipe.source || 'local',
+    brief: brief.slice(0, 300),
+    ingredients: recipe.ingredients.map(ingredientText).slice(0, 14)
+  });
+  return true;
+}
+
+function recordGeneratedCocktails(recipes, brief = '') {
+  return recipes.filter((recipe) => recordGeneratedCocktail(recipe, brief)).length;
+}
+
+function presentLocalRecommendations(brief, output) {
+  const recommendations = localRecommendations(brief, 3);
+  recommendations.forEach((rec) => renderRecommendation(rec, output));
+  if (recordGeneratedCocktails(recommendations, brief)) {
+    trySaveState();
+    renderHistory();
+  }
+}
+
 function buildAiPayload(brief) {
   return {
     brief,
@@ -1253,7 +1483,7 @@ async function generateWithAi() {
   const blocked = aiQuotaReason();
   if (blocked) {
     status.textContent = `${blocked} Using the offline engine instead.`;
-    localRecommendations(brief, 3).forEach((rec) => renderRecommendation(rec, output));
+    presentLocalRecommendations(brief, output);
     $('#aiModeBadge').textContent = 'local fallback';
     $('#aiModeBadge').className = 'badge warn';
     return;
@@ -1293,6 +1523,7 @@ async function generateWithAi() {
     recipe.score = recipe.score || recipe.confidenceScore || 0;
     state.meta.aiUsage.count += 1;
     state.meta.aiCache[cacheKey] = recipe;
+    recordGeneratedCocktail(recipe, brief);
     const entries = Object.entries(state.meta.aiCache);
     if (entries.length > 20) {
       state.meta.aiCache = Object.fromEntries(entries.slice(-20));
@@ -1306,7 +1537,7 @@ async function generateWithAi() {
     status.textContent = `${error.message} Falling back to the local engine.`;
     $('#aiModeBadge').textContent = 'local fallback';
     $('#aiModeBadge').className = 'badge warn';
-    localRecommendations(brief, 3).forEach((rec) => renderRecommendation(rec, output));
+    presentLocalRecommendations(brief, output);
   } finally {
     $('#aiGenerateBtn').disabled = false;
   }
@@ -1333,8 +1564,49 @@ function exportData() {
   renderAll();
 }
 
+function exportHistory() {
+  const entries = [...(Array.isArray(state.history) ? state.history : [])].sort(historyTimestampSort);
+  const lines = [
+    '# THE LAB activity history',
+    '',
+    `Exported ${formatDateTime(new Date().toISOString())}`,
+    ''
+  ];
+  if (!entries.length) lines.push('No history recorded yet.');
+  for (const entry of entries) {
+    lines.push(`## ${formatDateTime(entry.at)} — ${entry.title}`);
+    lines.push(`Type: ${entry.type.replace(/-/g, ' ')}`);
+    if (entry.detail) lines.push(entry.detail);
+    const ingredients = Array.isArray(entry.data?.ingredients) ? entry.data.ingredients.filter(Boolean) : [];
+    if (ingredients.length) lines.push(`Ingredients: ${ingredients.join(' · ')}`);
+    lines.push('');
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `the-lab-history-${todayKey()}.md`;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  $('#backupStatus').textContent = `Readable history exported with ${entries.length} event${entries.length === 1 ? '' : 's'}.`;
+}
+
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeHistory(entries) {
+  if (!Array.isArray(entries)) return [];
+  return entries.map((entry) => ({
+    id: entry.id || uid(),
+    type: String(entry.type || 'note').slice(0, 50),
+    title: String(entry.title || 'Untitled event').slice(0, 140),
+    detail: String(entry.detail || '').slice(0, 300),
+    data: isPlainObject(entry.data) ? deepClone(entry.data) : {},
+    at: entry.at || new Date().toISOString()
+  })).sort(historyTimestampSort).slice(0, HISTORY_LIMIT);
 }
 
 function validateBackupShape(incoming) {
@@ -1342,6 +1614,7 @@ function validateBackupShape(incoming) {
   if (!isPlainObject(incoming) || !Array.isArray(incoming.ingredients) || !Array.isArray(incoming.recipes)) throw new Error(invalid);
   if (incoming.preferences !== undefined && !isPlainObject(incoming.preferences)) throw new Error(invalid);
   if (incoming.experimentNotes !== undefined && typeof incoming.experimentNotes !== 'string') throw new Error(invalid);
+  if (incoming.history !== undefined && !Array.isArray(incoming.history)) throw new Error(invalid);
 
   for (const ingredient of incoming.ingredients) {
     if (!isPlainObject(ingredient) || typeof ingredient.name !== 'string' || !ingredient.name.trim()) throw new Error(invalid);
@@ -1349,6 +1622,14 @@ function validateBackupShape(incoming) {
       if (ingredient[key] !== undefined && ingredient[key] !== null && typeof ingredient[key] !== 'string') throw new Error(invalid);
     }
     if (ingredient.photo && (ingredient.photo.length > 180000 || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(ingredient.photo))) throw new Error(invalid);
+  }
+
+  for (const entry of incoming.history || []) {
+    if (!isPlainObject(entry) || typeof entry.type !== 'string' || typeof entry.title !== 'string' || typeof entry.at !== 'string') throw new Error(invalid);
+    for (const key of ['id', 'detail']) {
+      if (entry[key] !== undefined && entry[key] !== null && typeof entry[key] !== 'string') throw new Error(invalid);
+    }
+    if (entry.data !== undefined && entry.data !== null && !isPlainObject(entry.data)) throw new Error(invalid);
   }
 
   for (const recipe of incoming.recipes) {
@@ -1379,7 +1660,9 @@ async function importData(file) {
       notes: ingredient.notes || ''
     }));
     merged.recipes = merged.recipes.map(normalizeRecipe);
+    merged.history = normalizeHistory(merged.history);
     state = merged;
+    ensureHistorySeeded();
     saveState();
     renderAll();
     $('#backupStatus').textContent = 'Backup imported successfully.';
@@ -1390,6 +1673,17 @@ async function importData(file) {
 
 function wireEvents() {
   $$('.tab').forEach((button) => button.addEventListener('click', () => switchView(button.dataset.view)));
+
+  $('#historySearch').addEventListener('input', renderHistory);
+  $$('[data-history-filter]').forEach((button) => button.addEventListener('click', () => {
+    historyFilter = button.dataset.historyFilter;
+    $$('[data-history-filter]').forEach((candidate) => {
+      const active = candidate === button;
+      candidate.classList.toggle('active', active);
+      candidate.setAttribute('aria-pressed', String(active));
+    });
+    renderHistory();
+  }));
 
   $('#bottlePhotoInput').addEventListener('change', (event) => handleBottlePhotoSelection(event.target.files[0]));
   $('#singleModeBtn').addEventListener('click', () => setIntakeMode('single'));
@@ -1432,9 +1726,14 @@ function wireEvents() {
       };
       state.ingredients.push(addedIngredient);
     }
+    const savedIngredient = existing || addedIngredient;
+    const historyRecord = existing
+      ? addHistory('inventory-updated', `Updated ${savedIngredient.name}`, inventoryChangeDetail(previousExisting, savedIngredient), { ingredientId: savedIngredient.id })
+      : addHistory('inventory-added', `Added ${savedIngredient.name}`, inventoryHistoryDetail(savedIngredient), { ingredientId: savedIngredient.id });
     try {
       saveState();
     } catch {
+      removeHistoryEntry(historyRecord);
       if (existing) state.ingredients.splice(existingIndex, 1, previousExisting);
       else state.ingredients = state.ingredients.filter((entry) => entry.id !== addedIngredient.id);
       return;
@@ -1469,7 +1768,7 @@ function wireEvents() {
 
   $('#localGenerateBtn').addEventListener('click', () => {
     const output = $('#labOutput');
-    localRecommendations($('#brief').value.trim(), 3).forEach((rec) => renderRecommendation(rec, output));
+    presentLocalRecommendations($('#brief').value.trim(), output);
     $('#aiStatus').textContent = 'Generated locally from inventory, ratings, preferences, and your brief.';
   });
   $('#quickLocalBtn').addEventListener('click', () => {
@@ -1479,6 +1778,7 @@ function wireEvents() {
   $('#refreshLocalBtn').addEventListener('click', renderHomeSuggestions);
   $('#aiGenerateBtn').addEventListener('click', generateWithAi);
   $('#exportBtn').addEventListener('click', exportData);
+  $('#exportHistoryBtn').addEventListener('click', exportHistory);
   $('#importInput').addEventListener('change', (event) => importData(event.target.files[0]));
 
   const accessInput = $('#accessToken');
@@ -1506,7 +1806,9 @@ async function registerServiceWorker() {
   }
 }
 
+const historyWasSeeded = ensureHistorySeeded();
 wireEvents();
+if (historyWasSeeded) trySaveState();
 renderAll();
 batchItems = loadBatchItems();
 renderBatch();
