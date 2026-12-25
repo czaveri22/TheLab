@@ -1626,6 +1626,7 @@ function validateBackupShape(incoming) {
 
   for (const entry of incoming.history || []) {
     if (!isPlainObject(entry) || typeof entry.type !== 'string' || typeof entry.title !== 'string' || typeof entry.at !== 'string') throw new Error(invalid);
+    if (Number.isNaN(Date.parse(entry.at))) throw new Error(invalid);
     for (const key of ['id', 'detail']) {
       if (entry[key] !== undefined && entry[key] !== null && typeof entry[key] !== 'string') throw new Error(invalid);
     }
