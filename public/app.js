@@ -306,6 +306,7 @@ function editIngredient(id) {
   const ingredient = state.ingredients.find((entry) => entry.id === id);
   if (!ingredient) return;
   editingIngredientId = id;
+  clearPendingPhoto();
   $('#ingredientName').value = ingredient.name;
   $('#ingredientCategory').value = ingredient.category;
   $('#ingredientAmount').value = ingredient.amount || '';
